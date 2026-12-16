@@ -1,0 +1,23 @@
+{
+  "questions": [
+    { "match": "new or worsening symptoms", "answer": "No" },
+    { "match": "hear these tips again", "answer": "No" },
+    { "match": "speak to your Care Coordinator", "answer": "No" }
+  ],
+  "vitals": {
+    "bloodPressure": [
+      { "takenAt": "2026-12-16T08:15", "systolic": 120, "diastolic": 80, "pulse": 70 }
+    ],
+    "glucose": [
+      { "takenAt": "2026-12-16T07:30", "value": 110, "meal": "before" }
+    ],
+    "weight": [
+      { "takenAt": "2026-12-16T07:00", "lbs": 180 }
+    ],
+    "oxygen": { "spo2": 98, "pulse": 70 },
+    "temperature": { "f": 98.6 },
+    "steps": { "count": 5000 },
+    "peakFlow": { "fev1": 3.2, "fev6": 4.0 },
+    "pain": { "level": 1 }
+  }
+}

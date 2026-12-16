@@ -1,0 +1,6 @@
+node_modules/
+# Run logs and answer files contain patient data — never commit them.
+runs/
+answers*.json
+!answers.example.json
+.env

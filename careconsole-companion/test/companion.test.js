@@ -1,0 +1,425 @@
+// Companion site end to end against the mock CareConsole. No real site is contacted.
+//   npm test
+
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright';
+import { startMock, submissions } from 'careconsole-runner/test/mock-server.js';
+import { startCompanion } from '../src/server.js';
+
+const channel = process.env.CC_CHANNEL || (process.platform === 'win32' ? 'msedge' : undefined);
+const mock = await startMock(0);
+const baseUrl = `http://localhost:${mock.address().port}`;
+const app = await startCompanion({ baseUrl, target: { kind: 'mock', host: 'mock' }, port: 0, channel });
+
+const pad = (n) => String(n).padStart(2, '0');
+const d = new Date(Date.now() - 60 * 60 * 1000); // an hour ago, local time
+const HOUR_AGO = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+const SITE_TIME = `${pad(d.getMonth() + 1)}/${pad(d.getDate())}/${d.getFullYear()} ${pad(d.getHours() % 12 || 12)}:${pad(d.getMinutes())}${d.getHours() >= 12 ? 'PM' : 'AM'}`;
+const BP = { takenAt: HOUR_AGO, systolic: 121, diastolic: 79, pulse: 68 };
+
+/** A browser stand-in: keeps the session cookie, sends Origin like a real page would. */
+class Client {
+  jar = new Map(); // cookie name -> "name=value"
+  get cookie() {
+    return this.jar.size ? [...this.jar.values()].join('; ') : null;
+  }
+  set cookie(pair) {
+    this.jar.set(pair.split('=')[0], pair);
+  }
+
+  constructor(base = app.url, origin = base) {
+    this.base = base;
+    this.origin = origin;
+  }
+  screen = null;
+  async req(method, path, body, origin = this.origin) {
+    const headers = { origin };
+    if (body) headers['content-type'] = 'application/json';
+    if (this.cookie) headers.cookie = this.cookie;
+    const res = await fetch(this.base + path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+    for (const c of res.headers.getSetCookie()) {
+      const [pair] = c.split(';');
+      const name = pair.split('=')[0];
+      if (/Max-Age=0/i.test(c)) this.jar.delete(name);
+      else this.jar.set(name, pair);
+    }
+    const data = await res.json();
+    if (data.screen) this.screen = data.screen;
+    return { status: res.status, ...data };
+  }
+  signIn(username, password = 'x') {
+    return this.req('POST', '/api/signin', { username, password });
+  }
+  act(body) {
+    return this.req('POST', '/api/act', { screenId: this.screen.id, ...body });
+  }
+}
+
+/** Answer a screen the way a patient with only a blood-pressure reading would. */
+function answerFor(s) {
+  switch (s.kind) {
+    case 'start':
+    case 'info':
+      return { action: 'next' };
+    case 'choice':
+      return { action: 'answer', option: /blood pressure/i.test(s.text) ? 'Yes' : 'No' };
+    case 'entry':
+      assert.equal(s.vital.key, 'bloodPressure', `unexpected entry page ${s.vital.key}`);
+      return { action: 'save', readings: [BP] };
+    case 'end':
+      return { action: 'finish' };
+    default:
+      throw new Error(`no answer for ${s.kind}: ${s.text}`);
+  }
+}
+
+async function walk(c, stopAt = 'finished') {
+  const seen = [];
+  for (let i = 0; i < 60 && c.screen.kind !== stopAt; i++) {
+    seen.push(c.screen.kind);
+    const r = await c.act(answerFor(c.screen));
+    assert.equal(r.status, 200, `${c.screen.kind}: ${JSON.stringify(r.problems)}`);
+  }
+  assert.equal(c.screen.kind, stopAt);
+  return seen;
+}
+
+let passed = 0;
+let failed = 0;
+async function test(name, fn) {
+  try {
+    await fn();
+    passed++;
+    console.log(`PASS  ${name}`);
+  } catch (e) {
+    failed++;
+    console.log(`FAIL  ${name}\n      ${e.stack?.split('\n').slice(0, 4).join('\n      ')}`);
+  }
+}
+
+await test('pages are served with security headers; API needs sign-in', async () => {
+  const res = await fetch(app.url + '/');
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-security-policy'), /default-src 'self'/);
+  assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal((await new Client().req('GET', '/api/screen')).status, 401);
+});
+
+await test('a sign-in posted from another origin is refused', async () => {
+  const r = await new Client().req('POST', '/api/signin', { username: 'p', password: 'x' }, 'https://evil.example');
+  assert.equal(r.status, 403);
+});
+
+await test('wrong password: refused, no session', async () => {
+  const c = new Client();
+  const r = await c.signIn('w1', 'wrong-password');
+  assert.equal(r.status, 401);
+  assert.match(r.problems[0], /didn't accept/);
+  assert.equal(c.cookie, null);
+});
+
+await test("sign in, then walk today's session screen by screen", async () => {
+  submissions.length = 0;
+  const c = new Client();
+  const r = await c.signIn('s1');
+  assert.equal(r.status, 200);
+  assert.match(c.cookie, /^ccc_sid=/);
+  assert.equal(r.screen.kind, 'start');
+
+  const seen = await walk(c);
+  assert.ok(seen.includes('choice') && seen.includes('info') && seen.includes('entry') && seen.includes('end'), seen.join(','));
+  assert.ok(submissions.every((s) => s.accepted), JSON.stringify(submissions.find((s) => !s.accepted)));
+  const bp = submissions.find((s) => s.form?.hftabMultiSelf_0?.includes('121/79/68'));
+  assert.equal(bp.form.hftabMultiSelf_0, `${SITE_TIME}|121/79/68`);
+  // Finishing signs out of CareConsole and ends the companion session.
+  assert.equal(c.cookie, null);
+});
+
+await test('questions come from the page: text and options are passed through', async () => {
+  const c = new Client();
+  await c.signIn('s2');
+  await c.act({ action: 'next' }); // Begin
+  while (c.screen.kind !== 'choice') await c.act({ action: 'next' });
+  assert.match(c.screen.text, /new or worsening symptoms/);
+  assert.deepEqual(c.screen.options, ['Yes', 'No']);
+  assert.deepEqual(c.screen.progress, { survey: 1, surveyCount: 2, question: 2 });
+  const bad = await c.act({ action: 'answer', option: 'Maybe' });
+  assert.equal(bad.status, 422);
+  await c.req('POST', '/api/signout', {});
+});
+
+await test('an answer for a page that is no longer showing is refused', async () => {
+  submissions.length = 0;
+  const c = new Client();
+  await c.signIn('s3');
+  const r = await c.req('POST', '/api/act', { screenId: 'stale', action: 'next' });
+  assert.equal(r.status, 409);
+  assert.equal(r.screen.kind, 'start');
+  assert.equal(submissions.length, 0);
+  await c.req('POST', '/api/signout', {});
+});
+
+await test('entry page: bad readings come back as problems and nothing is saved', async () => {
+  const c = new Client();
+  await c.signIn('s4');
+  while (c.screen.kind !== 'entry') await c.act(answerFor(c.screen));
+  submissions.length = 0;
+
+  let r = await c.act({ action: 'save', readings: [{ ...BP, systolic: 400 }] });
+  assert.equal(r.status, 422);
+  assert.match(r.problems.join(' '), /Systolic .* between 20 and 300/);
+  r = await c.act({ action: 'save', readings: [{ ...BP, systolic: 70, diastolic: 90 }] });
+  assert.match(r.problems.join(' '), /top number/);
+  r = await c.act({ action: 'save', readings: [{ ...BP, takenAt: '2099-01-01T08:00' }] });
+  assert.match(r.problems.join(' '), /future/);
+  assert.equal(r.screen.kind, 'entry');
+  assert.equal(submissions.length, 0);
+
+  r = await c.act({ action: 'save', readings: [BP] });
+  assert.equal(r.status, 200);
+  assert.equal(r.screen.kind, 'choice');
+  await c.req('POST', '/api/signout', {});
+  assert.equal((await c.req('GET', '/api/screen')).status, 401);
+});
+
+await test('already done today: Take Another Vital → tile → save → back', async () => {
+  submissions.length = 0;
+  const c = new Client();
+  const r = await c.signIn('s1'); // finished their session above
+  assert.equal(r.screen.kind, 'done-today');
+  await c.act({ action: 'another-vital' });
+  assert.equal(c.screen.kind, 'vital-grid');
+  assert.equal(c.screen.tiles.length, 8);
+  const weight = c.screen.tiles.find((t) => t.key === 'weight');
+  await c.act({ action: 'tile', tileId: weight.id });
+  assert.equal(c.screen.kind, 'entry');
+  assert.equal(c.screen.extra, true);
+  assert.equal(c.screen.vital.key, 'weight');
+  assert.deepEqual([c.screen.vital.fields[0].min, c.screen.vital.fields[0].max], [0, 999]);
+  await c.act({ action: 'save', readings: [{ takenAt: HOUR_AGO, lbs: 176.6 }] });
+  assert.equal(c.screen.kind, 'vital-grid');
+  await c.act({ action: 'go-back' });
+  assert.equal(c.screen.kind, 'done-today');
+
+  const extra = submissions.filter((s) => s.kind === 'extra');
+  assert.equal(extra.length, 1);
+  assert.equal(extra[0].form.hftabMultiSelf_0, `${SITE_TIME}|176.6`);
+  await c.req('POST', '/api/signout', {});
+});
+
+await test('Review My Vitals: readings from the page, day range, back', async () => {
+  submissions.length = 0;
+  const c = new Client();
+  const r = await c.signIn('s1'); // BP from their session, weight from the extra reading above
+  assert.equal(r.screen.kind, 'done-today');
+  assert.equal(r.screen.canReview, true);
+  await c.act({ action: 'review' });
+  assert.equal(c.screen.kind, 'readings');
+  assert.equal(c.screen.days, 7);
+  assert.deepEqual(c.screen.dayOptions, [7, 14, 28]);
+  assert.equal(c.screen.groups.length, 8);
+  const bp = c.screen.groups.find((g) => g.key === 'bloodPressure');
+  assert.equal(bp.readings.length, 1);
+  assert.equal(bp.readings[0].when, HOUR_AGO);
+  assert.deepEqual(bp.readings[0].values.map((v) => v.value), ['121/79', '68']);
+  const weight = c.screen.groups.find((g) => g.key === 'weight');
+  assert.deepEqual(weight.readings.map((x) => x.values[0].value), ['176.6']);
+  assert.equal(c.screen.groups.find((g) => g.key === 'temperature').readings.length, 0);
+
+  const bad = await c.act({ action: 'days', days: 3 });
+  assert.equal(bad.status, 422);
+  await c.act({ action: 'days', days: 28 });
+  assert.equal(c.screen.kind, 'readings');
+  assert.equal(c.screen.days, 28);
+  await c.act({ action: 'go-back' });
+  assert.equal(c.screen.kind, 'done-today');
+  assert.equal(submissions.filter((s) => s.accepted).length, 0, 'viewing readings saves nothing');
+  await c.req('POST', '/api/signout', {});
+});
+
+await test('readings JSON: glucose meal note, steps, unknown groups shown as-is', async () => {
+  const { readingsFromJson } = await import('../src/readings.js');
+  const groups = readingsFromJson(JSON.stringify([
+    { dataGroupId: 4, dataGroupName: 'Blood Glucose', vitals: [{ glucose: 110, acpc: '/ AC', dateTime: '2026-12-16T12:24:00' }] },
+    { dataGroupId: 119, dataGroupName: 'Steps', vitals: [{ steps: 5000, dateTime: '2026-12-15T23:59:00' }] },
+    { dataGroupId: 77, dataGroupName: 'Something New', vitals: [{ foo: 3, dateTime: '2026-12-16T10:00:00' }] },
+  ]));
+  assert.equal(groups[0].readings[0].note, 'before a meal');
+  assert.equal(groups[1].readings[0].values[0].value, '5,000');
+  assert.equal(groups[2].title, 'Something New');
+  assert.deepEqual(groups[2].readings[0].values[0], { label: 'foo', value: '3', unit: '' });
+  assert.equal(readingsFromJson('not json'), null);
+});
+
+await test('trend series: oldest first, one unit per chart, glucose split by meal', async () => {
+  const { readingsFromJson } = await import('../src/readings.js');
+  const [bp, glucose, pain] = readingsFromJson(JSON.stringify([
+    { dataGroupId: 1, vitals: [
+      { sys: 130, dia: 84, pulse: 70, dateTime: '2026-12-16T08:00:00' },
+      { sys: 125, dia: 80, pulse: 72, dateTime: '2026-12-14T08:00:00' },
+    ] },
+    { dataGroupId: 4, vitals: [
+      { glucose: 140, acpc: '/ PC', dateTime: '2026-12-16T13:00:00' },
+      { glucose: 105, acpc: '/ AC', dateTime: '2026-12-16T07:00:00' },
+      { glucose: 110, acpc: '/ AC', dateTime: '2026-12-15T07:00:00' },
+    ] },
+    { dataGroupId: 21, vitals: [{ painLevel: 2, dateTime: '2026-12-16T09:00:00' }] },
+  ]));
+  assert.equal(bp.chart.unit, 'mmHg'); // pulse (bpm) is not on the mmHg chart
+  assert.deepEqual(bp.chart.lines.map((l) => l.name), ['Systolic', 'Diastolic']);
+  assert.deepEqual(bp.chart.lines[0].points, [{ when: '2026-12-14T08:00', value: 125 }, { when: '2026-12-16T08:00', value: 130 }]);
+  assert.deepEqual(glucose.chart.lines.map((l) => [l.name, l.points.map((p) => p.value)]), [['Before a meal', [110, 105]], ['After a meal', [140]]]);
+  assert.deepEqual([pain.chart.min, pain.chart.max], [0, 10]);
+});
+
+await test('the page itself: sign in and complete the session in a browser', async () => {
+  submissions.length = 0;
+  const browser = await chromium.launch({ channel });
+  const page = await browser.newPage();
+  try {
+    await page.goto(app.url);
+    await page.getByLabel('Username').fill('ui-user');
+    await page.getByLabel('Password').fill('x');
+    await page.getByRole('button', { name: 'Sign in' }).click();
+    await page.getByRole('heading', { name: 'Today’s check-in' }).waitFor();
+    await page.getByRole('button', { name: 'Begin' }).click();
+
+    for (let i = 0; i < 60; i++) {
+      await page.waitForFunction(() => ![...document.querySelectorAll('button')].some((b) => b.disabled));
+      if (await page.getByRole('heading', { name: 'Saved' }).count()) break;
+      const finish = page.getByRole('button', { name: 'Finish and sign out' });
+      if (await finish.count()) {
+        await finish.click();
+        continue;
+      }
+      const legend = page.locator('fieldset.big legend');
+      if (await legend.count()) {
+        const q = await legend.innerText();
+        await page.locator('fieldset.big').getByText(/blood pressure/i.test(q) ? 'Yes' : 'No', { exact: true }).click();
+        await page.getByRole('button', { name: 'Next' }).click();
+        continue;
+      }
+      if (await page.getByLabel(/Systolic/).count()) {
+        await page.getByLabel(/Systolic/).fill('118');
+        await page.getByLabel(/Diastolic/).fill('77');
+        await page.getByLabel(/Pulse/).fill('66');
+        await page.getByRole('button', { name: 'Save and continue' }).click();
+        continue;
+      }
+      await page.locator('button.primary').click(); // info pages: Next
+    }
+    await page.getByRole('heading', { name: 'Saved' }).waitFor();
+    assert.equal(await page.locator('#signout').isVisible(), false);
+
+    // Sign in again: today is done, so review the reading just entered.
+    await page.getByRole('button', { name: 'Sign in again' }).click();
+    await page.getByLabel('Username').fill('ui-user');
+    await page.getByLabel('Password').fill('x');
+    await page.getByRole('button', { name: 'Sign in' }).click();
+    await page.getByRole('button', { name: 'Review my readings' }).click();
+    await page.getByRole('heading', { name: 'Your readings' }).waitFor();
+    const bpCard = page.locator('.card.readings', { hasText: 'Blood pressure' });
+    assert.match(await bpCard.innerText(), /118\/77 mmHg[\s\S]*Pulse 66 bpm/);
+    await page.getByRole('button', { name: '28 days' }).click();
+    await page.locator('.seg.on', { hasText: '28 days' }).waitFor();
+    await page.getByRole('button', { name: 'Back' }).click();
+    await page.getByRole('heading', { name: 'All done for today' }).waitFor();
+  } finally {
+    await browser.close();
+  }
+  assert.ok(submissions.every((s) => s.accepted));
+  assert.ok(submissions.some((s) => s.form?.hftabMultiSelf_0?.endsWith('|118/77/66')));
+});
+
+await test('trend charts: drawn from four weeks of readings, keyboard readout, table one tap away', async () => {
+  submissions.length = 0;
+  const browser = await chromium.launch({ channel });
+  const page = await browser.newPage();
+  const cspErrors = [];
+  page.on('console', (m) => m.type() === 'error' && /Content Security Policy/.test(m.text()) && cspErrors.push(m.text()));
+  try {
+    await page.goto(app.url);
+    await page.getByLabel('Username').fill('history'); // mock-only demo patient with seeded readings
+    await page.getByLabel('Password').fill('x');
+    await page.getByRole('button', { name: 'Sign in' }).click();
+    await page.getByRole('button', { name: 'Review my readings' }).click();
+    await page.getByRole('button', { name: '28 days' }).click();
+    await page.locator('.seg.on', { hasText: '28 days' }).waitFor();
+
+    const bp = page.locator('.card.readings', { hasText: 'Blood pressure' });
+    const chart = bp.locator('svg.trend');
+    assert.match(await chart.getAttribute('aria-label'), /Blood pressure trend over the last 28 days, 28 readings, latest Systolic \d+ mmHg, Diastolic \d+ mmHg/);
+    assert.equal(await bp.locator('path.line').count(), 2);
+    assert.deepEqual(await bp.locator('.legend').innerText().then((t) => t.split(/\s+/)), ['Systolic', 'Diastolic']);
+    // Series colours come from CSS classes (inline styles are blocked by the CSP).
+    const stroke = await bp.locator('path.line.s1').evaluate((e) => getComputedStyle(e).stroke);
+    assert.equal(stroke, 'rgb(37, 125, 224)');
+
+    // Keyboard: focus shows the latest reading; Left steps back one day.
+    await chart.focus();
+    const tip = bp.locator('.tip');
+    await tip.waitFor();
+    assert.match(await tip.innerText(), /mmHg\s*Systolic[\s\S]*mmHg\s*Diastolic/);
+    const latest = await tip.innerText();
+    await page.keyboard.press('ArrowLeft');
+    assert.notEqual(await tip.innerText(), latest);
+
+    // The full list is the table view, behind "All readings".
+    await bp.getByText('All readings (28)').click();
+    assert.equal(await bp.locator('tbody tr').count(), 28);
+
+    // Glucose: separate before/after-meal lines; Pain (one reading) has no chart, just the table.
+    const glucose = page.locator('.card.readings', { hasText: 'Blood glucose' });
+    assert.deepEqual(await glucose.locator('.legend').innerText().then((t) => t.split('\n').map((s) => s.trim()).filter(Boolean)), ['Before a meal', 'After a meal']);
+    const pain = page.locator('.card.readings', { hasText: 'Pain' });
+    assert.equal(await pain.locator('svg.trend').count(), 0);
+    assert.equal(await pain.locator('table').count(), 1);
+    assert.deepEqual(cspErrors, []);
+  } finally {
+    await browser.close();
+  }
+  assert.equal(submissions.length, 0); // viewing readings saves nothing
+});
+
+
+await test('hosted settings: access code gate, fixed public origin, secure cookies, health check', async () => {
+  const PUBLIC = 'https://companion.example.test';
+  const hosted = await startCompanion({ baseUrl, target: { kind: 'mock', host: 'mock' }, port: 0, channel, publicUrl: PUBLIC, accessCode: 'let-me-in' });
+  try {
+    const c = new Client(hosted.url, PUBLIC);
+    assert.equal((await c.req('GET', '/healthz')).ok, true);
+    assert.equal((await c.req('GET', '/api/config')).accessCode, 'needed');
+    // Nothing behind the gate without the code, and the CareConsole sign-in is never attempted.
+    const before = submissions.length;
+    const blocked = await c.signIn('gate-user');
+    assert.equal(blocked.status, 403);
+    assert.equal(blocked.accessCode, 'needed');
+    assert.equal((await c.req('POST', '/api/access', { code: 'nope' })).status, 401);
+    assert.equal(c.cookie, null);
+    // The real host name is the only allowed origin once PUBLIC_URL is set.
+    assert.equal((await c.req('POST', '/api/access', { code: 'let-me-in' }, hosted.url)).status, 403);
+    const ok = await fetch(hosted.url + '/api/access', {
+      method: 'POST', headers: { origin: PUBLIC, 'content-type': 'application/json' }, body: JSON.stringify({ code: 'let-me-in' }),
+    });
+    assert.equal(ok.status, 200);
+    const setCookie = ok.headers.getSetCookie()[0];
+    assert.match(setCookie, /^ccc_access=[\w-]+; Max-Age=43200; HttpOnly; SameSite=Strict; Path=\/; Secure$/);
+    assert.ok(!setCookie.includes('let-me-in'));
+    c.cookie = setCookie.split(';')[0];
+    assert.equal((await c.req('GET', '/api/config')).accessCode, 'ok');
+    const r = await c.signIn('gate-user');
+    assert.equal(r.status, 200);
+    assert.equal(submissions.length, before);
+    await c.req('POST', '/api/signout', {});
+    // Ten wrong codes from one address: locked out for a while, even with the right code.
+    const d2 = new Client(hosted.url, PUBLIC);
+    for (let i = 0; i < 10; i++) await d2.req('POST', '/api/access', { code: `wrong-${i}` });
+    assert.equal((await d2.req('POST', '/api/access', { code: 'let-me-in' })).status, 429);
+  } finally {
+    await hosted.close();
+  }
+});
+await app.close();
+mock.close();
+console.log(`\n${passed}/${passed + failed} passed`);
+process.exitCode = failed ? 1 : 0;

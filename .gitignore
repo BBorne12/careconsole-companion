@@ -1,0 +1,9 @@
+node_modules/
+# Run logs, screenshots and answer files can contain patient data: never commit them.
+runs/
+answers*.json
+!answers.example.json
+.env
+.env.*
+# Local app settings (machine-specific paths)
+.claude/
