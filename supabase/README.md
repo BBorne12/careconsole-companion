@@ -7,7 +7,8 @@ tester's browser ── page (GitHub Pages) ──> Supabase function "careconso
 ```
 
 - **The page** (`careconsole-companion/public`) is published by `.github/workflows/pages.yml` on every push to
-  `main`, to `https://bborne12.github.io/careconsole-companion/`. The workflow writes `config.js` with the
+  `main`, to `https://ccweb.benborne.net/` (custom domain; the old `bborne12.github.io/careconsole-companion/`
+  address redirects there). The workflow writes `config.js` with the
   function's address.
 - **The function** (`functions/careconsole/index.ts`) is the companion's shared API (`careconsole-companion/src/api.js`)
   plus a session store in one table. Each tester's CareConsole session is kept there between steps, encrypted
@@ -23,9 +24,9 @@ tester's browser ── page (GitHub Pages) ──> Supabase function "careconso
 1. **Table:** run [`careconsole_sessions.sql`](careconsole_sessions.sql) once in the Supabase dashboard
    (SQL Editor → New query → paste → Run). It only creates that table.
 2. **GitHub Pages:** repo Settings → Pages → Source: **GitHub Actions**.
-3. **Function settings** (optional; the defaults are the real CareConsole and `https://bborne12.github.io`):
+3. **Function settings** (optional; the defaults are the real CareConsole, and both page addresses as allowed sites):
    ```powershell
-   npx supabase secrets set --project-ref wfyjuogsigboldoeuwem CARECONSOLE_ALLOWED_ORIGINS=https://bborne12.github.io
+   npx supabase secrets set --project-ref wfyjuogsigboldoeuwem "CARECONSOLE_ALLOWED_ORIGINS=https://ccweb.benborne.net,https://bborne12.github.io"
    ```
 
 ## Deploy the function

@@ -6,7 +6,7 @@
 //
 // Settings (supabase secrets set …), all optional:
 //   CARECONSOLE_BASE_URL         default https://www.cc.1vision.va.gov
-//   CARECONSOLE_ALLOWED_ORIGINS  sites whose pages may call this, comma-separated; default https://bborne12.github.io
+//   CARECONSOLE_ALLOWED_ORIGINS  sites whose pages may call this, comma-separated; default https://ccweb.benborne.net and https://bborne12.github.io
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { createApi } from "./lib/companion/api.js";
@@ -68,7 +68,7 @@ const store = {
 };
 
 const baseUrl = (Deno.env.get("CARECONSOLE_BASE_URL") ?? "https://www.cc.1vision.va.gov").replace(/\/+$/, "");
-const allowedOrigins = (Deno.env.get("CARECONSOLE_ALLOWED_ORIGINS") ?? "https://bborne12.github.io")
+const allowedOrigins = (Deno.env.get("CARECONSOLE_ALLOWED_ORIGINS") ?? "https://ccweb.benborne.net,https://bborne12.github.io")
   .split(",").map((s) => s.trim()).filter(Boolean);
 
 const handle = createApi({

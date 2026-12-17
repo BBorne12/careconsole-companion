@@ -6,7 +6,7 @@ is submitted through CareConsole's own forms behind the scenes (plain web reques
 lands in CareConsole exactly as if the patient had typed it there. The companion keeps no accounts,
 readings or passwords; only each signed-in tester's CareConsole session, encrypted, for 12 minutes.
 
-**Try it:** <https://bborne12.github.io/careconsole-companion/> (the page on GitHub Pages, its server part a
+**Try it:** <https://ccweb.benborne.net/> (the page on GitHub Pages, its server part a
 Supabase function; see [`supabase/README.md`](supabase/README.md)).
 
 > **Demo of enhancement ideas, not for real patients.** It talks to the real CareConsole, so check-ins go
