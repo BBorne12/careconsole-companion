@@ -5,6 +5,8 @@ import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import { startMock, submissions } from 'careconsole-runner/test/mock-server.js';
 import { startCompanion } from '../src/server.js';
+import { computeStreak, reminderText } from '../src/streak.js';
+import { memoryStreakStore } from '../src/api.js';
 
 // Browser for the UI tests only (the companion itself talks to CareConsole without one).
 const channel = process.env.CC_CHANNEL || (process.platform === 'win32' ? 'msedge' : undefined);
@@ -527,6 +529,101 @@ await test('Bluetooth: blood pressure readings decode (SFLOAT, kPa, timestamp, p
   k.setUint16(1, 0xf0a0, true); k.setUint16(3, 0xf06b, true); k.setUint16(5, 0xf07f, true);
   const kr = parseMeasurement(k);
   assert.deepEqual([kr.systolic, kr.diastolic, kr.pulse, kr.takenAt], [120, 80, null, null]);
+});
+
+await test('streak rules: days in a row, one grace day in 7, today stays open, record carries long streaks, badges', () => {
+  const T = '2026-12-17';
+  const ago = (n) => new Date(Date.UTC(2026, 11, 17 - n)).toISOString().slice(0, 10);
+  const run = (n) => Array.from({ length: n }, (_, i) => ago(i)); // today and the n-1 days before
+  const v = (days, saved = null) => computeStreak(saved, days, T).view;
+
+  assert.equal(v([]).count, 0);
+  assert.equal(v([]).ifToday, 1);
+  let s = v(run(5));
+  assert.deepEqual([s.count, s.doneToday, s.best, s.badges, s.next], [5, true, 5, [3], 7]);
+  assert.deepEqual(s.week.map((d) => d.status), ['missed', 'missed', 'done', 'done', 'done', 'done', 'done']);
+
+  // Today still open: yesterday's streak stands, and checking in makes it one more.
+  s = v([ago(1), ago(2), ago(3)]);
+  assert.deepEqual([s.count, s.doneToday, s.ifToday, s.week[6].status], [3, false, 4, 'today']);
+
+  // One missed day is forgiven (doesn't count), a second within 7 days ends the streak.
+  s = v([ago(0), ago(1), ago(3), ago(4)]);
+  assert.deepEqual([s.count, s.week[4].status, s.graceReady], [4, 'grace', false]);
+  assert.equal(v([ago(0), ago(2), ago(4), ago(5)]).count, 2, 'two misses in a week');
+  assert.equal(v([ago(0), ago(1), ago(4), ago(5)]).count, 2, 'two days in a row missed');
+  assert.equal(v([ago(0), ago(2), ago(3), ago(4), ago(5), ago(6), ago(7), ago(8), ago(10)]).count, 9, 'graces 8 days apart');
+
+  // Missed yesterday, today still open: the grace day holds it, but today is needed.
+  s = v([ago(2), ago(3), ago(4)]);
+  assert.deepEqual([s.count, s.graceYesterday, s.ifToday], [3, true, 4]);
+  assert.equal(v([ago(3), ago(4)]).count, 0, 'missed two days: gone');
+
+  // The saved record carries a streak longer than CareConsole shows, grace days included.
+  const saved = { start: ago(60), last: ago(1), graces: [ago(20)], best: 60 };
+  const r = computeStreak(saved, [ago(0), ago(1), ago(2)], T);
+  assert.deepEqual([r.view.count, r.view.best, r.view.newBadge], [60, 60, null]);
+  assert.deepEqual(r.record, { start: ago(60), last: ago(0), graces: [ago(20)], best: 60 });
+  assert.equal(r.changed, true);
+  assert.equal(computeStreak(r.record, [], T).view.count, 60, 'the record alone is enough');
+
+  // A new badge when the best streak crosses a milestone; a broken streak keeps the best.
+  assert.equal(computeStreak({ start: ago(6), last: ago(1), graces: [], best: 6 }, [T], T).view.newBadge, 7);
+  const broke = computeStreak({ start: ago(40), last: ago(5), graces: [], best: 36 }, [T], T);
+  assert.deepEqual([broke.view.count, broke.view.best, broke.view.badges], [1, 36, [3, 7, 14, 30]]);
+  assert.deepEqual(broke.record, { start: T, last: T, graces: [], best: 36 });
+  assert.equal(computeStreak({ start: 'nope', best: -3 }, [], T).view.count, 0, 'a bad record is ignored');
+
+  // Reminder wording.
+  assert.equal(reminderText(v([ago(1)])), null, 'nothing to keep yet');
+  assert.match(reminderText(v([ago(1), ago(2), ago(3)])), /Keep your 3-day streak going/);
+  assert.match(reminderText(v([ago(2), ago(3), ago(4)])), /missed yesterday, but your 3-day streak is safe/);
+});
+
+await test('streak through the API: start, finish, summary (28 days when there is no record), record extends it', async () => {
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const rows = new Map(); // patient key -> record, so the test can look inside
+  const inner = memoryStreakStore();
+  const streakStore = {
+    get: (p) => inner.get(p),
+    put: async (p, r) => { rows.set(p, structuredClone(r)); await inner.put(p, r); },
+  };
+  const api = await startCompanion({ baseUrl, target: { kind: 'mock', host: 'mock' }, port: 0, streakStore });
+  try {
+    const c = new Client(api.url);
+    assert.equal((await c.req('GET', '/api/streak')).status, 401);
+    await c.req('POST', '/api/signin', { username: 'streak-new', password: 'x', tz });
+    let r = await c.req('GET', '/api/streak');
+    assert.deepEqual([r.status, r.streak.count, r.streak.doneToday, r.streak.ifToday], [200, 0, false, 1]);
+    // Finishing today's check-in: the streak comes back with the "finished" screen.
+    let last;
+    for (let i = 0; i < 60 && c.screen.kind !== 'finished'; i++) last = await c.act(answerFor(c.screen));
+    assert.equal(last.screen.kind, 'finished');
+    assert.deepEqual([last.streak.count, last.streak.doneToday, last.streak.next], [1, true, 3]);
+
+    // The demo patient with four weeks of readings and no record yet: all 28 days count.
+    const h1 = new Client(api.url);
+    await h1.req('POST', '/api/signin', { username: 'history', password: 'x', tz });
+    r = await h1.act({ action: 'summary' });
+    assert.equal(r.status, 200);
+    assert.equal(r.screen.kind, 'done-today', 'came straight back');
+    assert.equal(r.summary.days, 7, 'the home tiles still show 7 days');
+    assert.deepEqual([r.streak.count, r.streak.badges, r.streak.next], [28, [3, 7, 14], 30]);
+
+    // Its record holds the streak: dates only. Pretend it started a month earlier: the next summary reads
+    // just the usual 7 days (the record reaches into this week) and the streak carries past 28 days.
+    const [patient, rec] = [...rows].find(([, x]) => x.best === 28);
+    assert.deepEqual(Object.keys(rec).sort(), ['best', 'graces', 'last', 'start']);
+    const shift = (date, n) => new Date(Date.UTC(+date.slice(0, 4), +date.slice(5, 7) - 1, +date.slice(8, 10) - n)).toISOString().slice(0, 10);
+    await inner.put(patient, { ...rec, start: shift(rec.start, 32) });
+    const h2 = new Client(api.url);
+    await h2.req('POST', '/api/signin', { username: 'history', password: 'x', tz });
+    r = await h2.act({ action: 'summary' });
+    assert.deepEqual([r.streak.count, r.streak.best, r.streak.badges.at(-1)], [60, 60, 60]);
+    assert.equal(r.streak.newBadge, 60);
+  } finally {
+    await api.close();
+  }
 });
 
 await test('reminders: subscribe, one a day at the chosen time, skipped after a check-in, test, gone devices dropped', async () => {

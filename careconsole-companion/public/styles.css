@@ -510,3 +510,84 @@ body[data-layout="focus"] { background: #18587d; }
 .monitor-note { display: flex; gap: 10px; align-items: flex-start; font-size: 13.5px; line-height: 1.5; opacity: .92; flex: 1 1 260px; }
 .monitor-note svg { width: 18px; height: 18px; flex: none; margin-top: 2px; }
 .dlg-detail { display: block; width: 100%; font-size: 11.5px; font-weight: 400; color: var(--muted); margin-top: 4px; word-break: break-word; }
+
+/* ------------------------------------------------------------------ check-in streak */
+:root { --warm: linear-gradient(160deg, #ffb347 0%, #f0642a 100%); --warm-ink: #c2410c; }
+.home-grid > .a-streak { order: 2; } .home-grid > .a-tiles { order: 3; } .home-grid > .a-quick { order: 4; }
+.home-grid > .a-act { order: 5; } .home-grid > .a-foot { order: 6; }
+@media (min-width: 900px) {
+  .home-grid > .a-streak { grid-column: 1; grid-row: 2; }
+  .home-grid > .a-tiles { grid-row: 1 / span 4; }
+  .home-grid > .a-quick { grid-row: 3; }
+  .home-grid > .a-act { grid-row: 4; }
+  .home-grid > .a-foot { grid-row: 5; }
+}
+@media (min-width: 1280px) {
+  .home-grid > .a-streak { grid-column: 3 / span 2; grid-row: 1; align-self: stretch; display: flex; }
+  .home-grid > .a-streak > .streak { flex: 1; }
+  .home-grid > .a-quick { grid-column: 1 / -1; grid-row: 2; }
+  .a-quick .quick { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .home-grid > .a-tiles { grid-column: 1 / -1; grid-row: 3; }
+  .home-grid > .a-act { grid-row: 4; }
+  .home-grid > .a-foot { grid-row: 5; }
+}
+.streak { margin-top: 16px; padding: 18px 18px 16px; }
+.streak.skeleton { min-height: 190px; background: linear-gradient(90deg, #fff 0%, #f1f5f8 50%, #fff 100%); background-size: 200% 100%; animation: shimmer 1.2s infinite linear; }
+.st-top { display: flex; align-items: center; gap: 12px; }
+.st-top h2 { font-size: 14.5px; font-weight: 500; color: var(--ink-2); }
+.st-top h2 b { font-size: 26px; font-weight: 700; color: var(--ink); letter-spacing: -.02em; margin-right: 2px; }
+.st-top small { display: block; font-size: 12.5px; color: var(--muted); margin-top: -2px; }
+.st-more { margin-left: auto; font-size: 13px; align-self: flex-start; }
+.flame { width: 46px; height: 46px; border-radius: 15px; background: #fff1e6; color: var(--warm-ink); display: grid; place-items: center; flex: none; }
+.flame svg { width: 24px; height: 24px; }
+.streak.lit .flame { background: var(--warm); color: #fff; box-shadow: 0 10px 20px -12px rgba(240, 100, 42, .95); }
+.week { list-style: none; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; margin-top: 16px; }
+.wd { display: flex; flex-direction: column; align-items: center; gap: 5px; }
+.wd-dot { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; background: #eef2f5; }
+.wd-dot svg { width: 16px; height: 16px; }
+.wd.done .wd-dot { background: var(--grad); color: #fff; }
+.wd.grace .wd-dot { background: #fff4e0; color: #b45309; box-shadow: inset 0 0 0 1.5px #f3c27a; }
+.wd.today .wd-dot { background: #fff; border: 2px dashed var(--cyan); }
+.wd small { font-size: 11px; font-weight: 500; color: var(--faint); }
+.wd:last-child small { color: var(--ink); font-weight: 600; }
+.st-msg { font-size: 13.5px; color: var(--ink-2); margin-top: 14px; }
+.st-next { margin-top: 12px; font-size: 12.5px; color: var(--muted); }
+.st-next .bar { height: 6px; border-radius: 99px; background: #eef2f5; overflow: hidden; margin-bottom: 6px; }
+.st-next .bar i { display: block; height: 100%; min-width: 6px; border-radius: 99px; background: linear-gradient(90deg, #ffb347, #f0642a); }
+.st-next strong { color: var(--ink); font-weight: 600; }
+
+/* Account: badges */
+.badges { list-style: none; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+.badges li { text-align: center; padding: 10px 4px; border-radius: 14px; background: var(--bg); }
+.badges .bdg { width: 40px; height: 40px; border-radius: 50%; margin: 0 auto 6px; display: grid; place-items: center; background: #e7ecf0; color: var(--faint); }
+.badges .bdg svg { width: 20px; height: 20px; }
+.badges li.got .bdg { background: var(--warm); color: #fff; box-shadow: 0 8px 16px -10px rgba(240, 100, 42, .9); }
+.badges b { display: block; font-size: 12.5px; font-weight: 600; }
+.badges li:not(.got) b { color: var(--muted); }
+.badges small { font-size: 11px; color: var(--muted); }
+.acct .grace-note { display: flex; gap: 8px; align-items: flex-start; margin-top: 12px; font-size: 13px; }
+.grace-note svg { width: 18px; height: 18px; color: #b45309; flex: none; margin-top: 1px; }
+
+/* End of the check-in, and the celebration after it */
+.fz-streak { width: fit-content; display: inline-flex; align-items: center; gap: 8px; margin-top: 18px; background: rgba(255, 255, 255, .16); padding: 8px 16px 8px 12px; border-radius: 99px; font-weight: 600; font-size: 14px; }
+.fz-streak svg { width: 18px; height: 18px; }
+.celebrate { position: relative; margin-bottom: 20px; }
+.flame.big { width: 76px; height: 76px; border-radius: 24px; background: var(--warm); color: #fff; box-shadow: 0 16px 30px -14px rgba(240, 100, 42, .9); animation: pop .6s cubic-bezier(.2, 1.6, .4, 1) both; }
+.flame.big svg { width: 40px; height: 40px; }
+.c-n { font-size: 24px; font-weight: 700; letter-spacing: -.02em; margin-top: 14px; }
+.c-sub, .c-badge { display: flex; align-items: center; gap: 6px; font-size: 14px; color: var(--ink-2); margin-top: 2px; }
+.c-badge svg { width: 18px; height: 18px; color: var(--warm-ink); }
+.celebrate .week { max-width: 330px; margin-top: 14px; }
+.burst { position: absolute; left: 38px; top: 38px; }
+.burst i { position: absolute; left: -4px; top: -4px; width: 8px; height: 8px; border-radius: 50%; background: #3cc8dc; opacity: 0; animation: burst .9s ease-out .2s both; }
+.burst i:nth-child(odd) { background: #ffb347; }
+.burst i:nth-child(3n) { background: #f0642a; }
+@keyframes pop { from { transform: scale(.4); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+@keyframes burst {
+  0% { transform: rotate(var(--a)) translateY(0) scale(1); opacity: 1; }
+  100% { transform: rotate(var(--a)) translateY(-66px) scale(.35); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .flame.big, .streak.skeleton { animation: none; }
+  .burst { display: none; }
+}

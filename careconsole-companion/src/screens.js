@@ -148,8 +148,17 @@ export async function act(cc, screen, p, body) {
         await cc.submit({}, 'btnReviewMyVitals');
         const page = cc.read();
         const groups = page.onReadingsPage && page.readingsJson ? readingsFromJson(page.readingsJson) : null;
-        if (page.hasGoBack) await cc.submit({}, 'btnGoBack');
-        return { summary: { days: page.days, groups: groups ?? [] } };
+        // For the streak, when there's no saved record to carry it: the days with readings in the last 28
+        // days (the longest range CareConsole offers). Still read-only.
+        let readingDays = null;
+        if (body.month && groups && page.dayOptions?.includes(28) && page.days !== 28) {
+          await cc.submit({}, 'btDays28');
+          const month = cc.read();
+          const monthGroups = month.onReadingsPage && month.readingsJson ? readingsFromJson(month.readingsJson) : null;
+          if (monthGroups) readingDays = monthGroups.flatMap((g) => g.readings.map((r) => r.when.slice(0, 10)));
+        }
+        if (cc.read().hasGoBack) await cc.submit({}, 'btnGoBack');
+        return { summary: { days: page.days, groups: groups ?? [] }, readingDays };
       }
       if (a === 'review') {
         need(screen.canReview);

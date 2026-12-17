@@ -4,9 +4,11 @@
 // Routes (after any /api or /careconsole prefix):
 //   GET  /config    which CareConsole this talks to (shown in the page header)
 //   GET  /healthz
-//   POST /signin    { username, password } -> { token, screen }   (password goes to CareConsole once, never kept)
+//   POST /signin    { username, password, tz } -> { token, screen } (password goes to CareConsole once, never kept)
 //   GET  /screen    the current CareConsole page as a screen
 //   POST /act       { screenId, ...answer } -> { screen }          (submits CareConsole's own form)
+//                   finishing a check-in, and the home summary, also return { streak } (see src/streak.js)
+//   GET  /streak    the check-in streak -> { streak }
 //   POST /signout
 //   Daily reminders (Web Push; only when a push store is configured):
 //   GET  /push/key                 the VAPID public key for subscribing
@@ -31,11 +33,16 @@
 //   list() -> rows with a reminder time                   markDone(patient, at) -> void
 //   markSent(endpoint, date) -> bool   (true only for the first call per device per date: one reminder a day)
 // row: { endpoint, p256dh, auth, device, patient, remind_at, tz, last_sent_on, done_at }
+//
+// A streak store keeps one small record per patient (keyed hash; dates only, see src/streak.js):
+//   get(patient) -> record | null    put(patient, record) -> void
+// Without one (or before the patient key exists) streaks are counted from the 28 days CareConsole shows.
 
 import { CareConsole, CareConsoleError, SignInError } from 'careconsole-runner/src/client.js';
 import { readScreen, act, pageErrors, StepProblem } from './screens.js';
 import { newToken, isToken, idFor, seal, unseal } from './vault.js';
 import { newVapidKeys, sendPush, patientKey, localParts, validTimeZone, reminderDue, REMINDER } from './push.js';
+import { computeStreak, reminderText } from './streak.js';
 
 const MAX_BODY = 32 * 1024;
 const IDLE_MS = 12 * 60 * 1000; // CareConsole signs patients out after ~13 minutes idle
@@ -75,11 +82,13 @@ const clock = (hhmm) => {
  * @param {object} [o.pushStore]          see above; without it the /push routes answer 404
  * @param {string} [o.pushSubject]        contact for push services (the site's https address)
  * @param {typeof fetch} [o.pushFetch]    for talking to push services
+ * @param {object} [o.streakStore]        see above
  * @param {() => Date} [o.now]
  */
 export function createApi({
   baseUrl, target, store, allowedOrigins = [], fetch = globalThis.fetch, log = () => {}, clientOptions = {},
   pushStore = null, pushSubject = 'https://ccweb.benborne.net', pushFetch = globalThis.fetch, now = () => new Date(),
+  streakStore = null,
 }) {
   const allowed = new Set(allowedOrigins.map((o) => new URL(o).origin));
   const client = (state = null) => new CareConsole(baseUrl, { fetch, state, ...clientOptions });
@@ -105,6 +114,33 @@ export function createApi({
   };
   const push = (sub, msg) => pushKeys().then((keys) => sendPush(sub, msg, { keys, subject: pushSubject, fetch: pushFetch }));
   let lastRun = 0; // when reminders last ran (see /push/run)
+
+  // Check-in streaks. `days` are the check-in days known right now; the saved record adds older ones.
+  const todayIn = (tz) => localParts(now(), validTimeZone(tz) ? tz : 'UTC').date;
+  async function streakFor(patient, tz, days) {
+    let saved = null;
+    let canSave = !!(streakStore && patient);
+    if (canSave) {
+      try {
+        saved = await streakStore.get(patient);
+      } catch {
+        log('streak store error (get)');
+        canSave = false; // never overwrite a record we couldn't read
+      }
+    }
+    const { record, view, changed } = computeStreak(saved, days, todayIn(tz));
+    if (canSave && changed) await streakStore.put(patient, record).catch(() => log('streak store error (put)'));
+    return view;
+  }
+  const readingDays = (summary) => (summary?.groups ?? []).flatMap((g) => g.readings.map((r) => r.when.slice(0, 10)));
+  // The reminder mentions the streak when there's one worth keeping.
+  async function reminderFor(row) {
+    if (!streakStore || !row.patient) return REMINDER;
+    const saved = await streakStore.get(row.patient).catch(() => null);
+    if (!saved) return REMINDER;
+    const text = reminderText(computeStreak(saved, [], localParts(now(), row.tz).date).view);
+    return text ? { ...REMINDER, body: text } : REMINDER;
+  }
 
   return async function handle(request, { selfOrigin = null } = {}) {
     const url = new URL(request.url);
@@ -164,8 +200,9 @@ export function createApi({
         const newId = await idFor(newTok);
         // Which patient this session is (keyed hash, for reminders only); kept sealed with the session.
         const patient = await patientFor(username).catch(() => null);
+        const tz = validTimeZone(body.tz) ? body.tz : null; // the patient's own "today", for streaks
         try {
-          await store.create(newId, await seal(newTok, newId, { ...cc.state(), patient }), later(IDLE_MS));
+          await store.create(newId, await seal(newTok, newId, { ...cc.state(), patient, tz }), later(IDLE_MS));
         } catch (e) {
           await cc.signOut().catch(() => {});
           if (e?.message === 'busy') return json(503, { problems: ['Too many people are signed in right now. Please try again in a few minutes.'] });
@@ -189,6 +226,14 @@ export function createApi({
       }
 
       if (!id) return json(401, { problems: ['Please sign in.'], signedOut: true });
+
+      if (request.method === 'GET' && route === '/streak') {
+        const row = await store.get(id, new Date().toISOString());
+        if (!row) return json(401, { problems: ['Please sign in.'], signedOut: true });
+        const saved = await unseal(token, id, row.data);
+        const done = readScreen(client(saved)).screen.kind === 'done-today';
+        return json(200, { streak: await streakFor(saved.patient, saved.tz, done ? [todayIn(saved.tz)] : []) });
+      }
 
       if (request.method === 'GET' && route === '/screen') {
         const row = await store.get(id, new Date().toISOString());
@@ -222,9 +267,18 @@ export function createApi({
             return json(409, { problems: ['CareConsole moved on from that step. Here is where it is now.'], screen: before.screen });
           }
 
+          // The home summary also reads 28 days of readings for the streak, but only when no saved record
+          // already reaches into the last week (it costs CareConsole one more page).
+          let month = false;
+          if (before.screen.kind === 'done-today' && body.action === 'summary') {
+            const rec = streakStore && saved.patient ? await streakStore.get(saved.patient).catch(() => null) : null;
+            const weekAgo = localParts(new Date(now().getTime() - 6 * 86400000), validTimeZone(saved.tz) ? saved.tz : 'UTC').date;
+            month = !(rec?.last && rec.last >= weekAgo);
+          }
+
           let result;
           try {
-            result = await act(cc, before.screen, before.p, body);
+            result = await act(cc, before.screen, before.p, { ...body, month });
           } catch (e) {
             if (!(e instanceof StepProblem) && !(e instanceof CareConsoleError)) throw e;
             log(`step not accepted (${before.screen.kind})`);
@@ -232,17 +286,22 @@ export function createApi({
           }
 
           const after = readScreen(cc);
-          if (before.screen.kind === 'end' || (after.screen.kind === 'done-today' && before.screen.kind !== 'done-today')) markDone(saved.patient);
+          let streak;
+          if (before.screen.kind === 'end' || (after.screen.kind === 'done-today' && before.screen.kind !== 'done-today')) {
+            markDone(saved.patient);
+            streak = await streakFor(saved.patient, saved.tz, [todayIn(saved.tz)]);
+          }
           if (after.screen.kind === 'signed-out') {
             keep = false;
             log(`step done (${before.screen.kind}) → signed out`);
-            return json(200, { screen: { kind: before.screen.kind === 'end' ? 'finished' : 'signed-out', id: null } });
+            return json(200, { screen: { kind: before.screen.kind === 'end' ? 'finished' : 'signed-out', id: null }, streak });
           }
           // CareConsole re-shows the same page with its own messages when it refuses an answer.
           const summary = before.screen.kind === 'done-today' && result?.summary ? result.summary : undefined;
           if (summary) {
             log(`summary read (→ ${after.screen.kind})`);
-            return json(200, { screen: after.screen, summary });
+            streak = await streakFor(saved.patient, saved.tz, [...readingDays(summary), ...(result.readingDays ?? []), todayIn(saved.tz)]);
+            return json(200, { screen: after.screen, summary, streak });
           }
           if (after.screen.kind === before.screen.kind && after.screen.text === before.screen.text && !['vital-grid', 'readings'].includes(before.screen.kind)) {
             const errs = pageErrors(cc);
@@ -252,10 +311,10 @@ export function createApi({
             }
           }
           log(`step done (${before.screen.kind} → ${after.screen.kind})`);
-          return json(200, { screen: after.screen });
+          return json(200, { screen: after.screen, streak });
         } finally {
           // Whatever happened, keep CareConsole's latest page and cookies (a submit may have gone through).
-          if (keep) await store.release(id, await seal(token, id, { ...cc.state(), patient: saved.patient ?? null }), later(IDLE_MS));
+          if (keep) await store.release(id, await seal(token, id, { ...cc.state(), patient: saved.patient ?? null, tz: saved.tz ?? null }), later(IDLE_MS));
           else await store.remove(id);
         }
       }
@@ -314,7 +373,7 @@ export function createApi({
       for (const row of await pushStore.list()) {
         if (!reminderDue(row, at)) continue;
         if (!(await pushStore.markSent(row.endpoint, localParts(at, row.tz).date))) continue;
-        if ((await pushToDevice(row, REMINDER)) === 'sent') sent++;
+        if ((await pushToDevice(row, await reminderFor(row))) === 'sent') sent++;
       }
       if (sent) log(`reminders sent (${sent})`);
       return json(200, { sent });
@@ -425,6 +484,15 @@ export function memoryStore({ max = 200 } = {}) {
     get size() {
       return rows.size;
     },
+  };
+}
+
+/** Streak records in memory (the local server). Lost on restart. */
+export function memoryStreakStore() {
+  const rows = new Map();
+  return {
+    async get(patient) { return rows.has(patient) ? structuredClone(rows.get(patient)) : null; },
+    async put(patient, record) { rows.set(patient, structuredClone(record)); },
   };
 }
 

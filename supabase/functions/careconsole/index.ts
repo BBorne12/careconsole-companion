@@ -115,12 +115,29 @@ const pushStore = {
   },
 };
 
+// Check-in streaks: one small record per patient (keyed hash; dates only), in careconsole_streaks.
+const streakStore = {
+  async get(patient: string) {
+    const { data, error } = await db.from("careconsole_streaks").select("start_on,last_on,graces,best").eq("patient", patient).maybeSingle();
+    fail("streak get", error);
+    return data ? { start: data.start_on, last: data.last_on, graces: data.graces ?? [], best: data.best ?? 0 } : null;
+  },
+  async put(patient: string, r: { start: string | null; last: string | null; graces: string[]; best: number }) {
+    const { error } = await db.from("careconsole_streaks").upsert(
+      { patient, start_on: r.start, last_on: r.last, graces: r.graces, best: r.best, updated_at: new Date().toISOString() },
+      { onConflict: "patient" },
+    );
+    fail("streak put", error);
+  },
+};
+
 const handle = createApi({
   baseUrl,
   target: { kind: "live", host: new URL(baseUrl).host },
   store,
   allowedOrigins,
   pushStore,
+  streakStore,
   pushSubject: Deno.env.get("CARECONSOLE_PUBLIC_URL") ?? "https://ccweb.benborne.net",
   // Log lines carry no patient data: only what kind of step happened.
   log: (what: string) => console.log(what),

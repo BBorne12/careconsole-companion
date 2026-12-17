@@ -15,7 +15,7 @@ import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { createApi, memoryStore, memoryPushStore } from './api.js';
+import { createApi, memoryStore, memoryPushStore, memoryStreakStore } from './api.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 // Every file under public/ is served (the page, its scripts, styles, fonts, icons, manifest, service worker).
@@ -67,6 +67,7 @@ export async function startCompanion({
   publicUrl = null, // e.g. 'https://companion.example.org' when hosted behind a proxy; fixes this site's origin
   allowedOrigins = [], // other sites whose pages may call this API
   pushFetch, now, // tests: stand-ins for push services and the clock
+  streakStore = memoryStreakStore(),
 }) {
   // Paths are fixed at start; contents are read on each request (small files), so edits show up on reload.
   const files = Object.fromEntries(publicFiles(join(here, '..', 'public')));
@@ -76,6 +77,7 @@ export async function startCompanion({
     baseUrl, target, store, allowedOrigins, fetch, log: note,
     clientOptions: captureDir ? { trace: captureTo(captureDir) } : {},
     pushStore: memoryPushStore(), pushSubject: publicUrl ?? 'https://ccweb.benborne.net', pushFetch, now,
+    streakStore,
   });
   const fixedOrigin = publicUrl ? new URL(publicUrl).origin : null;
   const sweeper = setInterval(() => store.sweep(new Date().toISOString()), 30000);

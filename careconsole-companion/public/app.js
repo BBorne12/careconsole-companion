@@ -26,6 +26,9 @@ let inflight = null; // background summary load
 let pendingTile = null; // vital to open once the Add screen arrives
 let pendingFocus = null; // reading card to scroll to once Readings arrives
 let target = null;
+let streak = null; // the check-in streak (counted by the server; see src/streak.js)
+let streakLoading = null;
+let celebrate = false; // today's check-in was just finished: the "Saved" page celebrates the streak
 
 const ORDER = ['bloodPressure', 'glucose', 'weight', 'oxygen', 'temperature', 'peakFlow', 'steps', 'pain'];
 const QUICK = [['bloodPressure', 'Blood pressure'], ['weight', 'Weight'], ['glucose', 'Glucose'], ['oxygen', 'Oxygen']];
@@ -79,6 +82,9 @@ const ICON = {
   bell: ['M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15z', 'M10 21h4'],
   bluetooth: 'M7 7.5l10 9-5 4.5V3l5 4.5-10 9',
   close: 'M6 6l12 12M18 6 6 18',
+  flame: ['M12 2.8c.6 3.3 3.4 4.8 4.8 7.4.8 1.4 1.2 2.8 1.2 4.3a6 6 0 0 1-12 0c0-2.5 1.3-4.5 2.9-5.8 0 1.9.7 3.1 1.9 3.7-.2-3.7.3-7 1.2-9.6z', 'M12 20.5a2.5 2.5 0 0 1-2.5-2.5c0-1.4 1-2.4 1.9-3.4.4 1 1.1 1.6 1.9 1.9.7.5 1.2 1 1.2 1.6a2.5 2.5 0 0 1-2.5 2.4z'],
+  shield: 'M12 3.5l7 2.8v5.4c0 4.3-2.9 7.6-7 9.3-4.1-1.7-7-5-7-9.3V6.3z',
+  medal: ['M8.5 3.5h7L13.6 9h-3.2z', 'M12 9a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11z', 'M12 11.8l1 2.1 2.2.3-1.6 1.5.4 2.2-2-1.1-2 1.1.4-2.2-1.6-1.5 2.2-.3z'],
 };
 const kcls = (key) => `k-${ORDER.includes(key) ? key : 'other'}`;
 
@@ -214,6 +220,8 @@ function renderSignIn(problems = [], intro = null) {
   view = null;
   summary = null;
   summaryStale = true;
+  streak = null;
+  celebrate = false;
   const form = h('form', {
       onsubmit: async (e) => {
         e.preventDefault();
@@ -221,7 +229,8 @@ function renderSignIn(problems = [], intro = null) {
         const btn = f.querySelector('button[type=submit]');
         btn.disabled = true;
         btn.textContent = 'Signing in…';
-        const r = await api('POST', '/signin', { username: f.username.value, password: f.password.value })
+        const tz = Intl.DateTimeFormat().resolvedOptions().timeZone; // so streak days follow the patient's own clock
+        const r = await api('POST', '/signin', { username: f.username.value, password: f.password.value, tz })
           .catch(() => ({ status: 0, problems: ['Couldn’t reach this site. Check your connection.'] }));
         f.password.value = '';
         if (r.status === 200) renderScreen(r.screen);
@@ -279,6 +288,10 @@ async function send(body, button, busyLabel = 'Saving…') {
   app.classList.remove('loading');
   if (r.status === 200) {
     if (body.action === 'save') summaryStale = true;
+    if (r.streak) {
+      streak = r.streak;
+      celebrate = body.action === 'finish' && r.screen?.kind === 'finished';
+    }
     renderScreen(r.screen);
     return true;
   }
@@ -299,6 +312,7 @@ function loadSummary() {
     summaryStale = false;
     if (r?.status === 200 && r.summary) summary = r.summary;
     else summary = summary ?? { days: 7, groups: [], failed: true };
+    if (r?.streak) streak = r.streak;
     if (r?.screen) current = r.screen;
     return r;
   })().finally(() => {
@@ -307,8 +321,23 @@ function loadSummary() {
   inflight.then((r) => {
     if (busy) return; // a tap is already queued behind this load and will draw its own screen
     if (r?.signedOut) return renderSignIn(r.problems);
+    if (!r?.streak && !streak) loadStreak();
     if (view === null && current) draw();
   });
+}
+
+/** The streak on its own (Home before the check-in, or when there's no readings summary to bring it). */
+function loadStreak() {
+  if (streakLoading || !token.get()) return;
+  streakLoading = api('GET', '/streak')
+    .then((r) => {
+      if (r.status !== 200 || !r.streak) return;
+      streak = r.streak;
+      if (busy || !current) return;
+      if (view === 'account' || ['start', 'done-today'].includes(current.kind)) draw();
+    })
+    .catch(() => {})
+    .finally(() => (streakLoading = null));
 }
 
 function renderScreen(s, problems = [], previous = null) {
@@ -325,6 +354,8 @@ function renderScreen(s, problems = [], previous = null) {
     if (tile) queueMicrotask(() => send({ action: 'tile', tileId: tile.id }, null, 'Opening…'));
   }
   if (s.kind === 'done-today') loadSummary();
+  // The readings summary brings the streak with it; otherwise ask for it.
+  if (!streak && (s.kind === 'start' || (s.kind === 'done-today' && !s.canReview))) loadStreak();
 }
 
 const FOCUS = new Set(['info', 'choice', 'entry', 'end']);
@@ -410,6 +441,7 @@ function homeView(s) {
     h('div', { class: 'greet' }, h('small', {}, today), h('h1', {}, greeting())),
     h('div', { class: 'home-grid' },
       h('div', { class: 'a-hero' }, hero),
+      s.kind === 'start' || done ? h('div', { class: 'a-streak' }, streakCard(streak)) : null,
       h('div', { class: 'a-tiles' },
         h('div', { class: 'sec' }, h('h2', {}, 'Latest readings'),
           groups.length && s.canReview ? h('button', { type: 'button', class: 'link', onclick: () => goTab('readings') }, 'See all') : null),
@@ -432,6 +464,102 @@ function homeView(s) {
                 h('span', { class: 'val' }, `${r.values[0].value}${r.values[0].unit ? ` ${r.values[0].unit}` : ''}`)))))
         : null,
       h('div', { class: 'a-foot' }, emergency())));
+}
+
+// ---------------------------------------------------------------- streaks
+
+const BADGES = { 3: '3 days', 7: '1 week', 14: '2 weeks', 30: '1 month', 60: '2 months', 100: '100 days', 180: '6 months', 365: '1 year' };
+// The same badges in a sentence: "2 days to your 1-week badge".
+const BADGE_NAME = { 3: '3-day', 7: '1-week', 14: '2-week', 30: '1-month', 60: '2-month', 100: '100-day', 180: '6-month', 365: '1-year' };
+const MILESTONES = Object.keys(BADGES).map(Number);
+const days = (n) => `${n} day${n === 1 ? '' : 's'}`;
+const dayOf = (date) => {
+  const [y, m, d] = date.split('-').map(Number);
+  return new Date(y, m - 1, d);
+};
+const WEEK_SAY = { done: 'checked in', grace: 'grace day', missed: 'missed', today: 'not yet' };
+
+/** The last 7 days as dots: checked in, grace day, missed, today still open. */
+function weekDots(st) {
+  return h('ol', { class: 'week', 'aria-label': 'The last 7 days' }, st.week.map((d) => {
+    const dt = dayOf(d.date);
+    const name = dt.toLocaleDateString(undefined, { weekday: 'long' });
+    return h('li', { class: `wd ${d.status}`, 'aria-label': `${name}: ${WEEK_SAY[d.status]}` },
+      h('span', { class: 'wd-dot', 'aria-hidden': 'true' }, d.status === 'done' ? svg(ICON.check) : d.status === 'grace' ? svg(ICON.shield) : null),
+      h('small', { 'aria-hidden': 'true' }, dt.toLocaleDateString(undefined, { weekday: 'narrow' })));
+  }));
+}
+
+function streakLine(st) {
+  if (st.doneToday) return st.count === 1 ? 'Day 1 done. Check in tomorrow to keep it going.' : 'Done for today. See you tomorrow!';
+  if (!st.count) return 'Check in today to start a streak.';
+  if (st.graceYesterday) return 'You missed yesterday, and a grace day covered it. Check in today to keep your streak.';
+  return `Check in today to make it ${days(st.ifToday)}.`;
+}
+
+/** Progress toward the next badge. */
+function nextBadge(st) {
+  if (!st.next) return h('p', { class: 'st-next' }, 'You’ve earned every badge. Amazing!');
+  const left = st.next - st.count;
+  const fill = h('i');
+  fill.style.width = `${Math.round((st.count / st.next) * 100)}%`; // set in script: the CSP blocks style="" attributes
+  return h('div', { class: 'st-next' },
+    h('div', { class: 'bar', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': String(st.next), 'aria-valuenow': String(st.count), 'aria-label': `Progress to the ${BADGE_NAME[st.next]} badge` }, fill),
+    h('span', {}, `${days(left)} to your `, b(BADGE_NAME[st.next]), ' badge'));
+}
+
+function streakCard(st) {
+  if (!st) return h('div', { class: 'card streak skeleton', 'aria-busy': 'true', 'aria-label': 'Loading your streak' });
+  return h('section', { class: `card streak${st.doneToday ? ' lit' : ''}`, 'aria-labelledby': 'streak-h' },
+    h('div', { class: 'st-top' },
+      h('span', { class: 'flame' }, svg(ICON.flame)),
+      h('div', {},
+        h('h2', { id: 'streak-h' }, h('b', {}, String(st.count)), ` day${st.count === 1 ? '' : 's'} in a row`),
+        h('small', {}, st.best > st.count ? `Best: ${days(st.best)}` : st.count ? 'Your best yet' : 'Your check-in streak')),
+      h('button', { type: 'button', class: 'link st-more', onclick: () => goTab('account') }, 'Badges')),
+    weekDots(st),
+    h('p', { class: 'st-msg' }, streakLine(st)),
+    nextBadge(st));
+}
+
+/** Account: badges earned and still to come, and how grace days work. */
+function badgesCard() {
+  const st = streak;
+  if (!st) loadStreak();
+  return h('div', { class: 'card badges-card' },
+    h('h2', {}, svg(ICON.medal, 'h2-ic'), 'Streak and badges'),
+    st
+      ? [
+          h('p', {}, `Current streak: ${days(st.count)}. Best: ${days(st.best)}.`),
+          h('ul', { class: 'badges' }, MILESTONES.map((m) => {
+            const got = st.badges.includes(m);
+            return h('li', { class: got ? 'got' : '' },
+              h('span', { class: 'bdg' }, svg(got ? ICON.medal : ICON.lock)),
+              h('b', {}, BADGES[m]),
+              h('small', {}, got ? 'Earned' : `${days(m)} in a row`));
+          })),
+          h('p', { class: 'grace-note' }, svg(ICON.shield),
+            st.graceReady
+              ? 'Grace day ready: if you miss one day this week, your streak is safe.'
+              : 'Your grace day for this week is used. Missing another day before it resets will end the streak.'),
+        ]
+      : h('p', {}, 'Loading your streak…'));
+}
+
+/** After finishing the check-in: the streak, a new badge, the week. */
+function celebration(st) {
+  return h('div', { class: 'celebrate', role: 'status' },
+    h('div', { class: 'burst', 'aria-hidden': 'true' }, Array.from({ length: 10 }, (_, i) => {
+      const dot = h('i');
+      dot.style.setProperty('--a', `${i * 36}deg`);
+      return dot;
+    })),
+    h('span', { class: 'flame big' }, svg(ICON.flame)),
+    h('p', { class: 'c-n' }, st.count === 1 ? 'Day 1 of your streak!' : `${st.count}-day streak!`),
+    st.newBadge
+      ? h('p', { class: 'c-badge' }, svg(ICON.medal), 'New badge: ', b(BADGES[st.newBadge]))
+      : st.next ? h('p', { class: 'c-sub' }, `${days(st.next - st.count)} to your ${BADGE_NAME[st.next]} badge.`) : null,
+    weekDots(st));
 }
 
 function sortGroups(groups) {
@@ -582,6 +710,7 @@ function accountView() {
   return h('div', {},
     h('div', { class: 'page-head' }, h('h1', {}, 'Account')),
     h('div', { class: 'acct' },
+      badgesCard(),
       isInstalled() ? null : installCard(),
       reminderCard(),
       monitorCard(),
@@ -1023,6 +1152,10 @@ const FOCUS_RENDER = {
         h('h1', {}, 'Check-in complete'),
         // CareConsole's own "click the OK button" line would contradict the button here.
         paragraphs((s.text || '').split('\n').filter((l) => !/click the OK button/i.test(l)).join('\n'))),
+      streak && !streak.doneToday
+        ? h('p', { class: 'fz-streak' }, svg(ICON.flame),
+            streak.ifToday === 1 ? 'Finishing starts your streak.' : `Finishing makes it a ${streak.ifToday}-day streak.`)
+        : null,
       h('p', { class: 'fz-note' }, 'Finishing saves today’s check-in in CareConsole and signs you out.'),
       foot('Finish and sign out'));
     return { nodes: [form], focusEl: form.querySelector('.next') };
@@ -1143,7 +1276,7 @@ function monitorTime(t, earliest) {
 
 // ---------------------------------------------------------------- bare pages
 
-function bareCard(title, lead, button) {
+function bareCard(title, lead, button, extra = null) {
   return h('div', { class: 'auth' },
     h('section', { class: 'auth-brand' },
       h('img', { class: 'logo', src: 'logo.png', alt: '' }),
@@ -1151,7 +1284,8 @@ function bareCard(title, lead, button) {
       h('div')),
     h('section', { class: 'auth-main' },
       h('img', { class: 'logo', src: 'logo.png', alt: 'CareConsole' }),
-      title === 'Saved' ? h('span', { class: 'done-ico' }, svg(ICON.check)) : null,
+      title === 'Saved' && !extra ? h('span', { class: 'done-ico' }, svg(ICON.check)) : null,
+      extra,
       h('h1', {}, title),
       h('p', { class: 'sub' }, lead),
       button,
@@ -1160,7 +1294,8 @@ function bareCard(title, lead, button) {
 
 const BARE = {
   finished: () => bareCard('Saved', 'Today’s check-in is saved in CareConsole, and you’ve been signed out.',
-    h('button', { type: 'button', class: 'btn primary', onclick: () => renderSignIn() }, 'Sign in again')),
+    h('button', { type: 'button', class: 'btn primary', onclick: () => renderSignIn() }, 'Sign in again'),
+    celebrate && streak?.count ? celebration(streak) : null),
   'signed-out': () => bareCard('Signed out', 'CareConsole signed you out.',
     h('button', { type: 'button', class: 'btn primary', onclick: () => renderSignIn() }, 'Sign in again')),
 };
