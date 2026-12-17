@@ -11,7 +11,9 @@ create table if not exists public.careconsole_sessions (
 create index if not exists careconsole_sessions_expires_at on public.careconsole_sessions (expires_at);
 
 -- Only the function (service role) may touch it: RLS on with no policies, and no grants to app users.
+-- (This project doesn't grant new tables to the service role automatically, so grant it explicitly.)
 alter table public.careconsole_sessions enable row level security;
 revoke all on table public.careconsole_sessions from anon, authenticated;
+grant select, insert, update, delete on table public.careconsole_sessions to service_role;
 
 -- To remove everything later:  drop table public.careconsole_sessions;

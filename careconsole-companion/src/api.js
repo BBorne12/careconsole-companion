@@ -202,8 +202,10 @@ export function createApi({ baseUrl, target, store, allowedOrigins = [], fetch =
       throw new HttpError(404, 'Not found.');
     } catch (e) {
       if (e instanceof HttpError) return json(e.status, { problems: [e.message], ...e.extra });
-      // Never log the message or stack: they can contain what the patient typed.
-      log(`server error (${e?.name})`);
+      // Never log the message or stack: they can contain what the patient typed. Store errors are the one
+      // exception: their message is fixed text plus a database error code ("create failed (42501)").
+      const storeError = /^(?:create|get|claim|release|remove|sweep) failed \([\w?]+\)$/.test(e?.message ?? '') ? `: ${e.message}` : '';
+      log(`server error (${e?.name}${storeError})`);
       return json(500, { problems: ['Something went wrong while talking to CareConsole. Please try again.'] });
     }
   };
