@@ -12,7 +12,7 @@ const lib = join(root, 'supabase', 'functions', 'careconsole', 'lib');
 rmSync(lib, { recursive: true, force: true });
 
 const files = {
-  'companion': ['api.js', 'screens.js', 'fields.js', 'readings.js', 'vault.js'].map((f) => join(root, 'careconsole-companion', 'src', f)),
+  'companion': ['api.js', 'screens.js', 'fields.js', 'readings.js', 'vault.js', 'push.js'].map((f) => join(root, 'careconsole-companion', 'src', f)),
   'careconsole-runner/src': ['client.js', 'vitals.js'].map((f) => join(root, 'careconsole-runner', 'src', f)),
 };
 

@@ -10,24 +10,23 @@
 // this file only serves the page files and passes /api/* requests to it. Sessions are kept in memory.
 
 import http from 'node:http';
-import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, mkdirSync, writeFileSync } from 'node:fs';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { createApi, memoryStore } from './api.js';
+import { createApi, memoryStore, memoryPushStore } from './api.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const PUBLIC = {
-  '/': ['index.html', 'text/html; charset=utf-8'],
-  '/index.html': ['index.html', 'text/html; charset=utf-8'],
-  '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
-  '/chart.js': ['chart.js', 'text/javascript; charset=utf-8'],
-  '/config.js': ['config.js', 'text/javascript; charset=utf-8'],
-  '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
-  '/logo.png': ['logo.png', 'image/png'],
-  ...Object.fromEntries([400, 500, 600, 700].map((w) => [`/fonts/poppins-latin-${w}-normal.woff2`, [`fonts/poppins-latin-${w}-normal.woff2`, 'font/woff2']])),
+// Every file under public/ is served (the page, its scripts, styles, fonts, icons, manifest, service worker).
+const TYPES = {
+  html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8',
+  png: 'image/png', svg: 'image/svg+xml', woff2: 'font/woff2', webmanifest: 'application/manifest+json', txt: 'text/plain; charset=utf-8',
 };
+function publicFiles(dir, prefix = '/') {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+    e.isDirectory() ? publicFiles(join(dir, e.name), `${prefix}${e.name}/`) : TYPES[e.name.split('.').pop()] ? [[`${prefix}${e.name}`, join(dir, e.name)]] : []);
+}
 
 const PAGE_HEADERS = {
   'content-security-policy':
@@ -67,25 +66,30 @@ export async function startCompanion({
   baseUrl, target, port = 4600, host = '127.0.0.1', maxSessions, fetch, captureDir,
   publicUrl = null, // e.g. 'https://companion.example.org' when hosted behind a proxy; fixes this site's origin
   allowedOrigins = [], // other sites whose pages may call this API
+  pushFetch, now, // tests: stand-ins for push services and the clock
 }) {
-  const files = Object.fromEntries(
-    Object.entries(PUBLIC).map(([path, [file, type]]) => [path, { body: readFileSync(join(here, '..', 'public', file)), type }]),
-  );
+  // Paths are fixed at start; contents are read on each request (small files), so edits show up on reload.
+  const files = Object.fromEntries(publicFiles(join(here, '..', 'public')));
+  files['/'] = files['/index.html'];
   const store = memoryStore({ max: maxSessions });
   const handle = createApi({
     baseUrl, target, store, allowedOrigins, fetch, log: note,
     clientOptions: captureDir ? { trace: captureTo(captureDir) } : {},
+    pushStore: memoryPushStore(), pushSubject: publicUrl ?? 'https://ccweb.benborne.net', pushFetch, now,
   });
   const fixedOrigin = publicUrl ? new URL(publicUrl).origin : null;
   const sweeper = setInterval(() => store.sweep(new Date().toISOString()), 30000);
   sweeper.unref();
+  // Daily reminders: the hosted copy is called by a scheduler; here a timer does it.
+  const reminders = setInterval(() => handle(new Request('http://localhost/api/push/run', { method: 'POST' })).catch(() => {}), 60000);
+  reminders.unref();
 
   const server = http.createServer(async (req, res) => {
     try {
       const path = req.url.split('?')[0];
       if (req.method === 'GET' && files[path]) {
-        res.writeHead(200, { ...PAGE_HEADERS, 'content-type': files[path].type });
-        return res.end(files[path].body);
+        res.writeHead(200, { ...PAGE_HEADERS, 'content-type': TYPES[files[path].split('.').pop()] });
+        return res.end(readFileSync(files[path]));
       }
       if (path === '/healthz' || path.startsWith('/api/')) {
         // This site's own origin: fixed when hosted, else whatever address the browser used to reach us.
@@ -120,6 +124,7 @@ export async function startCompanion({
     url: `http://${host === '127.0.0.1' ? 'localhost' : host}:${addr.port}`,
     async close() {
       clearInterval(sweeper);
+      clearInterval(reminders);
       server.closeAllConnections?.();
       await new Promise((r) => server.close(r));
     },

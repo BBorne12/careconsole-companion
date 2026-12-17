@@ -7,10 +7,18 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://*.supabase.co; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <meta name="theme-color" content="#f5f8fa">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="CareConsole">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <title>CareConsole · Daily check-in</title>
   <link rel="preload" href="fonts/poppins-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="fonts/poppins-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="styles.css">
+  <script src="boot.js"></script>
   <script src="config.js"></script>
   <script type="module" src="app.js"></script>
 </head>
@@ -26,6 +34,7 @@
     </nav>
     <div class="side-foot">
       <span id="target" class="target" hidden></span>
+      <button type="button" id="install-side" class="signout" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path class="ic" d="M12 4v11M7 10.5l5 5 5-5M5 19.5h14"/></svg>Install the app</button>
       <button type="button" id="signout" class="signout"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="ic" d="M14 4h4a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-4M10 16l-4-4 4-4M6 12h10"/></svg>Sign out</button>
     </div>
   </aside>

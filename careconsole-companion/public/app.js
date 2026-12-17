@@ -9,6 +9,8 @@
 // Home = the check-in page, Readings = Review My Vitals, Add = Take Another Vital.
 
 import { mountChart, hasTrend } from './chart.js';
+import * as ble from './ble.js';
+import { install, isInstalled, platform, deviceName, pushAvailability, currentSubscription, subscribe } from './device.js';
 
 const API = (window.CC_CONFIG?.apiBase || 'api').replace(/\/+$/, '');
 const TOKEN_KEY = 'ccc_token';
@@ -73,6 +75,10 @@ const ICON = {
   peakFlow: ['M4 9h10a2.5 2.5 0 1 0-2.5-2.5', 'M4 13h14a2.5 2.5 0 1 1-2.5 2.5', 'M4 17h7'],
   steps: ['M8 4c1.7 0 2.5 1.8 2.5 4S9.5 12 8 12 5.5 10 5.5 8 6.3 4 8 4z', 'M6 15h4', 'M16 9c1.7 0 2.5 1.8 2.5 4s-1 4-2.5 4-2.5-2-2.5-4 .8-4 2.5-4z', 'M14 20h4'],
   pain: 'M13 3 6 13h5l-1 8 7-10h-5z',
+  download: ['M12 4v11', 'M7 10.5l5 5 5-5', 'M5 19.5h14'],
+  bell: ['M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15z', 'M10 21h4'],
+  bluetooth: 'M7 7.5l10 9-5 4.5V3l5 4.5-10 9',
+  close: 'M6 6l12 12M18 6 6 18',
 };
 const kcls = (key) => `k-${ORDER.includes(key) ? key : 'other'}`;
 
@@ -245,6 +251,7 @@ function renderSignIn(problems = [], intro = null) {
         problemBox(problems),
         form,
         h('p', { class: 'fine' }, svg(ICON.lock), 'Your password is only used to sign you in to CareConsole and isn’t saved.'),
+        isInstalled() ? null : h('div', { class: 'auth-install' }, installButton('btn link', 'Install the app on this device')),
         emergency())),
   ], { focusEl: form.username });
 }
@@ -575,6 +582,9 @@ function accountView() {
   return h('div', {},
     h('div', { class: 'page-head' }, h('h1', {}, 'Account')),
     h('div', { class: 'acct' },
+      isInstalled() ? null : installCard(),
+      reminderCard(),
+      monitorCard(),
       h('div', { class: 'card' },
         h('h2', {}, 'Signed in'),
         h('p', {}, mock ? 'You’re using a practice CareConsole. Nothing here reaches a real care team.' : `You’re signed in to CareConsole at ${target?.host ?? 'CareConsole'}.`),
@@ -584,6 +594,353 @@ function accountView() {
         h('p', {}, 'This is a new design for CareConsole’s daily check-in. Everything you enter is sent through CareConsole’s own pages, exactly as if you had entered it there.'),
         h('p', {}, 'Nothing about you is stored here. Closing this tab or signing out ends the session.')),
       h('div', { class: 'card' }, h('h2', {}, 'Need help now?'), emergency())));
+}
+
+// ---------------------------------------------------------------- dialogs
+
+/** A modal dialog on top of everything (kept outside #app, so screen changes don't remove it). */
+function openDialog(title, nodes, { onClose } = {}) {
+  const dlg = h('dialog', { class: 'dlg', 'aria-labelledby': 'dlg-title' });
+  const close = () => {
+    if (!dlg.open) return;
+    dlg.close();
+  };
+  dlg.addEventListener('close', () => {
+    dlg.remove();
+    onClose?.();
+  });
+  dlg.append(
+    h('div', { class: 'dlg-head' },
+      h('h2', { id: 'dlg-title' }, title),
+      h('button', { type: 'button', class: 'dlg-x', 'aria-label': 'Close', onclick: close }, svg(ICON.close))),
+    h('div', { class: 'dlg-body' }, nodes));
+  document.body.append(dlg);
+  dlg.showModal();
+  return { dlg, close, body: dlg.querySelector('.dlg-body') };
+}
+
+const steps = (items) => h('ol', { class: 'steps' }, items.map((x) => h('li', {}, h('span', {}, x))));
+const b = (t) => h('strong', {}, t);
+
+// ---------------------------------------------------------------- install as an app
+
+const INSTALL_STEPS = {
+  'ios-safari': () => [
+    steps([
+      ['Tap the ', b('Share'), ' button (the square with an arrow) in Safari’s toolbar.'],
+      ['Scroll down and tap ', b('Add to Home Screen'), '.'],
+      ['Tap ', b('Add'), '. Then open ', b('CareConsole'), ' from your Home Screen.'],
+    ]),
+    h('p', { class: 'dlg-note' }, 'Daily reminders on iPhone and iPad work once CareConsole is on your Home Screen.'),
+  ],
+  'ios-other': () => [
+    steps([
+      ['Tap the ', b('Share'), ' button in your browser’s address bar.'],
+      ['Tap ', b('Add to Home Screen'), ', then ', b('Add'), '.'],
+      ['If you don’t see it, open this page in ', b('Safari'), ' and follow the same steps.'],
+    ]),
+  ],
+  android: () => [
+    steps([
+      ['Tap the ', b('⋮'), ' menu at the top right of Chrome.'],
+      ['Tap ', b('Install app'), ' (or ', b('Add to Home screen'), ').'],
+      ['Tap ', b('Install'), '. CareConsole appears with your other apps.'],
+    ]),
+  ],
+  'desktop-chromium': () => [
+    steps([
+      ['Click the ', b('install icon'), ' at the right end of the address bar (a small screen with a down arrow).'],
+      ['Or open the browser menu: in Edge, ', b('Apps › Install this site as an app'), '; in Chrome, ', b('Cast, save, and share › Install page as app'), '.'],
+      ['Click ', b('Install'), '. CareConsole opens in its own window and can be pinned to the taskbar.'],
+    ]),
+  ],
+  'mac-safari': () => [
+    steps([
+      ['In Safari’s menu bar, choose ', b('File › Add to Dock'), '.'],
+      ['Click ', b('Add'), '. CareConsole opens from the Dock in its own window.'],
+    ]),
+  ],
+  firefox: () => [h('p', {}, 'Firefox can’t install sites as apps on a computer. Open this page in ', b('Chrome'), ' or ', b('Edge'), ' to install it.')],
+  other: () => [h('p', {}, 'Open this page in ', b('Chrome'), ' or ', b('Edge'), ' (or ', b('Safari'), ' on iPhone and iPad), then use the browser’s “Install” or “Add to Home Screen” option.')],
+};
+
+/** One tap where the browser allows it (Chrome/Edge); otherwise the steps for this device. */
+async function startInstall() {
+  if (install.ready()) {
+    const outcome = await install.prompt();
+    if (outcome === 'accepted') toast('CareConsole is installed. Open it from your apps.');
+    if (outcome !== 'unavailable') return;
+  }
+  openDialog('Install CareConsole', [
+    h('p', { class: 'dlg-lead' }, 'Get one-tap check-ins from your home screen, desktop or taskbar, plus daily reminders.'),
+    INSTALL_STEPS[platform()](),
+  ]);
+}
+
+function installButton(cls = 'btn secondary', label = 'Install the app') {
+  return h('button', { type: 'button', class: cls, onclick: startInstall }, svg(ICON.download), label);
+}
+
+function installCard() {
+  return h('div', { class: 'card' },
+    h('h2', {}, 'Get the app'),
+    h('p', {}, 'Install CareConsole on this device to open your check-in in one tap, in its own window, and to get daily reminders.'),
+    installButton('btn primary', 'Install CareConsole'));
+}
+
+// Keep install buttons outside the page in step with the browser (sidebar).
+function updateInstallButtons() {
+  const side = document.getElementById('install-side');
+  if (side) side.hidden = isInstalled();
+}
+install.onChange(updateInstallButtons);
+
+// ---------------------------------------------------------------- daily reminder
+
+const twelveHour = (hhmm) => {
+  const [hh, mm] = hhmm.split(':').map(Number);
+  return new Date(2000, 0, 1, hh, mm).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+};
+
+function reminderCard() {
+  const card = h('div', { class: 'card', id: 'reminder-card' }, h('h2', {}, svg(ICON.bell, 'h2-ic'), 'Daily reminder'), h('p', { class: 'muted' }, 'Checking…'));
+  refreshReminder(card);
+  return card;
+}
+
+async function refreshReminder(card, note = null) {
+  const set = (...nodes) => card.replaceChildren(h('h2', {}, svg(ICON.bell, 'h2-ic'), 'Daily reminder'), ...nodes, note ? h('p', { class: 'ok-note', role: 'status' }, note) : '');
+  const avail = pushAvailability();
+  if (avail === 'needs-install') {
+    return set(h('p', {}, 'On iPhone and iPad, reminders work once CareConsole is on your Home Screen. Add it, then open it from there and turn reminders on.'),
+      installButton('btn secondary', 'How to add it'));
+  }
+  if (avail === 'unsupported') return set(h('p', {}, 'This browser can’t show notifications. Try Chrome, Edge or Safari, or install the app.'));
+  if (avail === 'denied') {
+    return set(h('p', {}, 'Notifications are blocked for this site. To get reminders, allow notifications for CareConsole in your browser or phone settings, then come back here.'));
+  }
+  let status = { on: false };
+  const sub = await currentSubscription().catch(() => null);
+  if (sub) {
+    const r = await api('POST', '/push/status', { endpoint: sub.endpoint }).catch(() => ({ status: 0 }));
+    if (r.status === 404 && !('on' in r)) return set(h('p', {}, 'Reminders aren’t available on this server yet.'));
+    if (r.status === 200) status = r;
+  }
+  const time = h('input', { type: 'time', class: 'input time', id: 'remind-at', value: status.on ? status.remindAt : '09:00', required: true });
+  const timeRow = h('div', { class: 'time-row' }, h('label', { for: 'remind-at' }, 'Remind me at'), time);
+
+  async function turnOn(btn) {
+    btn.disabled = true;
+    btn.textContent = 'Turning on…';
+    try {
+      const keyRes = await api('GET', '/push/key');
+      if (keyRes.status !== 200) throw new Error(keyRes.problems?.[0] ?? 'Reminders aren’t available right now.');
+      const s = await subscribe(keyRes.key);
+      const r = await api('POST', '/push/subscribe', {
+        subscription: s.toJSON(), remindAt: time.value, tz: Intl.DateTimeFormat().resolvedOptions().timeZone, device: deviceName(),
+      });
+      if (r.signedOut) return renderSignIn(r.problems);
+      if (r.status !== 200) throw new Error(r.problems?.[0] ?? 'Couldn’t turn reminders on.');
+      refreshReminder(card, status.on ? `Reminder time changed to ${twelveHour(r.remindAt)}.` : 'Reminders are on. You’ll get a notification to confirm.');
+    } catch (e) {
+      refreshReminder(card);
+      toast(e.message || 'Couldn’t turn reminders on.');
+    }
+  }
+
+  if (!status.on) {
+    return set(
+      h('p', {}, 'Get a notification each day at a time you choose. It’s skipped on days you’ve already checked in here.'),
+      timeRow,
+      h('button', { type: 'button', class: 'btn primary', onclick: (e) => turnOn(e.currentTarget) }, svg(ICON.bell), 'Turn on reminders'));
+  }
+  return set(
+    h('p', {}, 'On for this device: every day at ', b(twelveHour(status.remindAt)), ', unless you’ve already checked in.'),
+    timeRow,
+    h('div', { class: 'btn-row' },
+      h('button', { type: 'button', class: 'btn secondary', onclick: (e) => turnOn(e.currentTarget) }, 'Save time'),
+      h('button', {
+        type: 'button', class: 'btn secondary',
+        onclick: async (e) => {
+          e.currentTarget.disabled = true;
+          const r = await api('POST', '/push/test', { endpoint: sub.endpoint }).catch(() => ({ status: 0, problems: ['Couldn’t reach this site.'] }));
+          refreshReminder(card, r.status === 200 ? 'Test sent. It should arrive in a few seconds.' : null);
+          if (r.status !== 200) toast(r.problems?.[0] ?? 'Couldn’t send a test.');
+        },
+      }, 'Send a test'),
+      h('button', {
+        type: 'button', class: 'btn link',
+        onclick: async (e) => {
+          e.currentTarget.disabled = true;
+          await api('POST', '/push/unsubscribe', { endpoint: sub.endpoint }).catch(() => {});
+          await sub.unsubscribe().catch(() => {});
+          refreshReminder(card, 'Reminders are off for this device.');
+        },
+      }, 'Turn off')));
+}
+
+// ---------------------------------------------------------------- blood pressure monitor (Bluetooth)
+
+const MONITOR = 'A&D UA-651BLE';
+const SUPPORT_NOTE = {
+  ios: () => ['iPhone and iPad don’t let websites use Bluetooth, so readings can’t be sent automatically here. Type them in instead, or open this site in the free ', b('Bluefy'), ' browser app, which can talk to Bluetooth monitors.'],
+  browser: () => ['This browser can’t use Bluetooth. To send readings from your monitor automatically, open this site in ', b('Chrome'), ' or ', b('Edge'), '.'],
+  off: () => ['Bluetooth is off or blocked. Turn on Bluetooth on this device to use your monitor.'],
+};
+
+function monitorCard() {
+  const card = h('div', { class: 'card', id: 'monitor-card' }, h('h2', {}, svg(ICON.bluetooth, 'h2-ic'), 'Devices'), h('p', { class: 'muted' }, 'Checking…'));
+  refreshMonitor(card);
+  return card;
+}
+
+async function refreshMonitor(card, note = null) {
+  const set = (...nodes) => card.replaceChildren(h('h2', {}, svg(ICON.bluetooth, 'h2-ic'), 'Devices'), ...nodes, note ? h('p', { class: 'ok-note', role: 'status' }, note) : '');
+  const sup = await ble.support();
+  const m = ble.saved.get();
+  const sub = h('p', { class: 'dev-sub' }, `Blood pressure monitor · ${MONITOR}`);
+  if (sup !== 'yes') return set(sub, h('p', {}, SUPPORT_NOTE[sup]()));
+  if (!m) {
+    return set(sub,
+      h('p', {}, 'Pair your monitor once, and your blood pressure readings can be sent here straight from it.'),
+      h('button', { type: 'button', class: 'btn primary', onclick: () => pairDialog(() => refreshMonitor(card, 'Monitor paired. Use “Take reading with monitor” on the blood pressure step.')) }, svg(ICON.bluetooth), 'Pair monitor'));
+  }
+  return set(sub,
+    h('div', { class: 'dev-row' },
+      h('span', { class: 'dev-dot', 'aria-hidden': 'true' }),
+      h('div', {}, h('strong', {}, m.name), h('small', {}, `Paired ${new Date(m.pairedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`))),
+    h('p', {}, 'When you add a blood pressure reading, choose ', b('Take reading with monitor'), '.'),
+    h('div', { class: 'btn-row' },
+      h('button', { type: 'button', class: 'btn secondary', onclick: () => pairDialog(() => refreshMonitor(card, 'Monitor paired again.')) }, 'Pair again'),
+      h('button', { type: 'button', class: 'btn link', onclick: async () => { await ble.saved.clear(); refreshMonitor(card, 'Monitor removed from this device.'); } }, 'Forget monitor')));
+}
+
+function bleProblem(e) {
+  if (e?.name === 'NotFoundError') return 'No monitor was chosen. Make sure it’s showing “Pr” (or has just shown a reading), then try again.';
+  if (e?.name === 'SecurityError' || e?.name === 'NotAllowedError') return 'This browser didn’t allow Bluetooth. Check that Bluetooth is allowed for this site and turned on.';
+  if (e?.message === 'not-found') return 'Couldn’t reach the monitor. It only connects for a short time, so try again and keep it close by.';
+  if (e?.message === 'no-reading') return 'The monitor connected but didn’t send a reading. Take the reading again, or type it in.';
+  return 'Something went wrong talking to the monitor. Try again, or type your reading in.';
+}
+
+const windowsTip = () => (/windows/i.test(navigator.userAgent)
+  ? h('p', { class: 'dlg-note' }, 'On Windows: if the monitor doesn’t appear or won’t connect, pair it in ', b('Settings › Bluetooth & devices › Add device'), ' first (with “Pr” showing), then try again here.')
+  : null);
+
+/** Pairing, step by step. */
+function pairDialog(onPaired) {
+  const ctl = new AbortController();
+  const status = h('p', { class: 'dlg-status', role: 'status', 'aria-live': 'polite' });
+  const findBtn = h('button', { type: 'button', class: 'btn primary wide' }, svg(ICON.bluetooth), 'Find my monitor');
+  const d = openDialog('Pair your blood pressure monitor', [
+    h('p', { class: 'dlg-lead' }, `For the ${MONITOR}. You only need to do this once on this device.`),
+    steps([
+      ['Make sure Bluetooth is on, and keep the monitor near this device.'],
+      ['On the monitor, press and hold ', b('START'), ' until ', b('Pr'), ' flashes on the screen (about 5 seconds), then let go.'],
+      ['Tap ', b('Find my monitor'), ' below and choose ', b('A&D…'), ' or ', b('UA-651…'), ' from the list.'],
+      ['If you’re asked to pair, tap ', b('Pair'), '. The monitor shows ', b('End'), ' when it’s done.'],
+    ]),
+    windowsTip(),
+    status,
+    findBtn,
+    ble.isSimulated() ? h('p', { class: 'dlg-note' }, 'Test mode: this uses a pretend monitor, so you can try the steps without one.') : null,
+  ], { onClose: () => ctl.abort() });
+  const say = { choosing: 'Choose your monitor from the list…', connecting: 'Connecting to the monitor…', bonding: 'Pairing…' };
+  findBtn.addEventListener('click', async () => {
+    findBtn.disabled = true;
+    status.className = 'dlg-status busy';
+    try {
+      const m = await ble.pair({ signal: ctl.signal, onStatus: (s) => (status.textContent = say[s] ?? '') });
+      status.className = 'dlg-status ok';
+      status.textContent = `Paired with ${m.name}.`;
+      findBtn.replaceWith(h('button', { type: 'button', class: 'btn primary wide', onclick: d.close }, svg(ICON.check), 'Done'));
+      onPaired?.(m);
+    } catch (e) {
+      if (e?.name === 'AbortError') return;
+      status.className = 'dlg-status bad';
+      status.textContent = bleProblem(e);
+      findBtn.disabled = false;
+      findBtn.lastChild.textContent = 'Try again';
+    }
+  });
+}
+
+/** Take a reading with the paired monitor; it's saved to CareConsole as soon as it arrives. */
+async function readingDialog(onReading) {
+  const ctl = new AbortController();
+  const listening = await ble.canListen();
+  const status = h('p', { class: 'dlg-status busy', role: 'status', 'aria-live': 'polite' });
+  const getBtn = listening ? null : h('button', { type: 'button', class: 'btn primary wide' }, svg(ICON.bluetooth), 'Get my reading');
+  const d = openDialog('Take your blood pressure', [
+    steps([
+      ['Sit with your back supported and feet flat. Rest your arm on a table at heart level.'],
+      ['Wrap the cuff around your bare upper arm, about an inch above the elbow, snug but not tight.'],
+      ['Press ', b('START'), '. Stay still and don’t talk until the numbers show.'],
+      listening
+        ? ['Your reading comes here by itself and is saved to CareConsole.']
+        : ['When the numbers show on the monitor, tap ', b('Get my reading'), ' and choose your monitor.'],
+    ]),
+    status,
+    getBtn,
+    h('button', { type: 'button', class: 'btn link wide', onclick: () => d.close() }, 'Cancel and type it in'),
+  ], { onClose: () => ctl.abort() });
+  const say = {
+    waiting: 'Waiting for your monitor… Press START when you’re ready.',
+    choosing: 'Choose your monitor from the list…',
+    connecting: 'Monitor found. Getting your reading…',
+    receiving: 'Reading received…',
+  };
+  const run = async () => {
+    status.className = 'dlg-status busy';
+    if (getBtn) getBtn.disabled = true;
+    try {
+      const reading = await ble.takeReading({ signal: ctl.signal, onStatus: (s) => (status.textContent = say[s] ?? '') });
+      status.className = 'dlg-status ok';
+      status.textContent = `${reading.systolic}/${reading.diastolic} mmHg${reading.pulse ? `, pulse ${reading.pulse}` : ''}. Saving to CareConsole…`;
+      await onReading(reading);
+      d.close();
+    } catch (e) {
+      if (e?.name === 'AbortError') return;
+      status.className = 'dlg-status bad';
+      status.textContent = bleProblem(e);
+      if (getBtn) {
+        getBtn.disabled = false;
+        getBtn.lastChild.textContent = 'Try again';
+      } else {
+        status.append(' ', h('button', { type: 'button', class: 'inline-link', onclick: run }, 'Try again'));
+      }
+    }
+  };
+  if (listening) {
+    status.textContent = say.waiting;
+    run();
+  } else {
+    status.className = 'dlg-status';
+    getBtn.addEventListener('click', run);
+  }
+}
+
+/** The monitor panel on the blood pressure entry step. */
+function monitorPanel(onReading) {
+  const panel = h('div', { class: 'monitor' });
+  (async () => {
+    const sup = await ble.support();
+    const m = ble.saved.get();
+    if (sup !== 'yes') {
+      // Only worth a note where a monitor could be in play: iPhone (Bluefy) and browsers without Bluetooth.
+      if (sup === 'off' && !m) return panel.remove();
+      return panel.replaceChildren(h('p', { class: 'monitor-note' }, svg(ICON.bluetooth), h('span', {}, SUPPORT_NOTE[sup]())));
+    }
+    if (!m) {
+      return panel.replaceChildren(
+        h('p', { class: 'monitor-note' }, svg(ICON.bluetooth), h('span', {}, `Have an ${MONITOR}? Pair it to send readings from it.`)),
+        h('button', { type: 'button', class: 'monitor-btn ghost', onclick: () => pairDialog(() => { panel.replaceWith(monitorPanel(onReading)); }) }, 'Pair monitor'));
+    }
+    panel.replaceChildren(
+      h('button', { type: 'button', class: 'monitor-btn', onclick: () => readingDialog(onReading) }, svg(ICON.bluetooth), 'Take reading with monitor'),
+      h('span', { class: 'monitor-or' }, 'or type it in below'));
+  })();
+  return panel;
 }
 
 // ---------------------------------------------------------------- check-in steps (focus layout)
@@ -731,6 +1088,15 @@ function entryForm(s, problems, previous) {
   }
 
   drawList();
+  // Blood pressure from a paired monitor: saved to CareConsole as soon as it arrives (same save as typing it in).
+  const fromMonitor = async (m) => {
+    const r = {};
+    if (v.dated) r.takenAt = monitorTime(m.takenAt, v.earliest);
+    for (const f of v.fields) r[f.name] = Number.isFinite(m[f.name]) ? m[f.name] : null;
+    if (await send({ action: 'save', readings: [r] }, null)) {
+      toast(`Saved from your monitor: ${m.systolic}/${m.diastolic} mmHg${m.pulse ? `, pulse ${m.pulse}` : ''}.`);
+    }
+  };
   const form = h('form', {
       onsubmit: (e) => {
         e.preventDefault();
@@ -747,11 +1113,22 @@ function entryForm(s, problems, previous) {
     },
     question(s, s.text || `Enter your ${v.title.toLowerCase()}`),
     problemBox(problems),
+    v.key === 'bloodPressure' ? monitorPanel(fromMonitor) : null,
     list,
     addBtn,
     foot(s.extra ? 'Save reading' : 'Save and continue', { back: s.canGoBack ? () => send({ action: 'back' }, null) : null }));
   const firstEmpty = [...form.querySelectorAll('input[type=number]')].find((i) => !i.value);
   return { nodes: [form], focusEl: firstEmpty ?? null };
+}
+
+/** The monitor's own clock, if it's believable for this step; otherwise now. */
+function monitorTime(t, earliest) {
+  const now = new Date();
+  const ok = t instanceof Date && !Number.isNaN(t.getTime()) && t <= new Date(now.getTime() + 60000) && now - t < 12 * 3600 * 1000
+    && (!earliest || t >= wall(earliest));
+  if (!ok) return localNow();
+  const c = t > now ? now : t;
+  return `${c.getFullYear()}-${pad(c.getMonth() + 1)}-${pad(c.getDate())}T${pad(c.getHours())}:${pad(c.getMinutes())}`;
 }
 
 // ---------------------------------------------------------------- bare pages
@@ -787,11 +1164,14 @@ async function signOut() {
   renderSignIn([], 'You’re signed out.');
 }
 document.getElementById('signout').addEventListener('click', signOut);
+document.getElementById('install-side')?.addEventListener('click', startInstall);
+updateInstallButtons();
 
 (async () => {
   try {
     const config = await (await fetch(API + '/config')).json();
     target = config.target;
+    ble.useSimulator(target?.kind === 'mock'); // the practice site gets a pretend monitor
     for (const [id, long] of [['target', true], ['target-m', false]]) {
       const el = document.getElementById(id);
       const badge = targetBadge(long);

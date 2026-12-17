@@ -7,6 +7,7 @@
 // Settings (supabase secrets set …), all optional:
 //   CARECONSOLE_BASE_URL         default https://www.cc.1vision.va.gov
 //   CARECONSOLE_ALLOWED_ORIGINS  sites whose pages may call this, comma-separated; default https://ccweb.benborne.net and https://bborne12.github.io
+//   CARECONSOLE_PUBLIC_URL       the site address push services may contact about notifications; default https://ccweb.benborne.net
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { createApi } from "./lib/companion/api.js";
@@ -71,11 +72,56 @@ const baseUrl = (Deno.env.get("CARECONSOLE_BASE_URL") ?? "https://www.cc.1vision
 const allowedOrigins = (Deno.env.get("CARECONSOLE_ALLOWED_ORIGINS") ?? "https://ccweb.benborne.net,https://bborne12.github.io")
   .split(",").map((s) => s.trim()).filter(Boolean);
 
+// Daily reminders: device subscriptions and the VAPID keys (made on first use), in careconsole_push_* tables.
+const SUBS = "careconsole_push_subscriptions";
+const pushStore = {
+  async getKeys() {
+    const { data, error } = await db.from("careconsole_push_keys").select("public_key,private_jwk").eq("id", 1).maybeSingle();
+    fail("push keys", error);
+    return data ? { publicKey: data.public_key as string, privateJwk: data.private_jwk } : null;
+  },
+  async saveKeys(k: { publicKey: string; privateJwk: unknown }) {
+    const { error } = await db.from("careconsole_push_keys").insert({ id: 1, public_key: k.publicKey, private_jwk: k.privateJwk });
+    if (error && error.code !== "23505") fail("push keys", error); // 23505: another request made them first
+  },
+  async get(endpoint: string) {
+    const { data, error } = await db.from(SUBS).select("*").eq("endpoint", endpoint).maybeSingle();
+    fail("push get", error);
+    return data;
+  },
+  async upsert(row: Record<string, unknown>) {
+    const { error } = await db.from(SUBS).upsert(row, { onConflict: "endpoint" });
+    fail("push upsert", error);
+  },
+  async remove(endpoint: string) {
+    const { error } = await db.from(SUBS).delete().eq("endpoint", endpoint);
+    fail("push remove", error);
+  },
+  async list() {
+    const { data, error } = await db.from(SUBS).select("*").not("remind_at", "is", null);
+    fail("push list", error);
+    return data ?? [];
+  },
+  async markDone(patient: string, at: string) {
+    const { error } = await db.from(SUBS).update({ done_at: at }).eq("patient", patient);
+    fail("push done", error);
+  },
+  // Atomic: only the first call per device per day matches the row.
+  async markSent(endpoint: string, date: string) {
+    const { data, error } = await db.from(SUBS).update({ last_sent_on: date }).eq("endpoint", endpoint)
+      .or(`last_sent_on.is.null,last_sent_on.neq.${date}`).select("endpoint");
+    fail("push sent", error);
+    return !!data?.length;
+  },
+};
+
 const handle = createApi({
   baseUrl,
   target: { kind: "live", host: new URL(baseUrl).host },
   store,
   allowedOrigins,
+  pushStore,
+  pushSubject: Deno.env.get("CARECONSOLE_PUBLIC_URL") ?? "https://ccweb.benborne.net",
   // Log lines carry no patient data: only what kind of step happened.
   log: (what: string) => console.log(what),
 });

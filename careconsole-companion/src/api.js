@@ -8,6 +8,11 @@
 //   GET  /screen    the current CareConsole page as a screen
 //   POST /act       { screenId, ...answer } -> { screen }          (submits CareConsole's own form)
 //   POST /signout
+//   Daily reminders (Web Push; only when a push store is configured):
+//   GET  /push/key                 the VAPID public key for subscribing
+//   POST /push/subscribe           { subscription, remindAt: "HH:MM", tz, device }   (signed in)
+//   POST /push/status|test|unsubscribe   { endpoint }   (the device's push address is its own key)
+//   POST /push/run                 send reminders that are due (called every few minutes by a scheduler)
 // The browser sends its session token as "Authorization: Bearer <token>". Between requests the CareConsole
 // session (cookies + current page) is kept in a store, sealed with that token (src/vault.js). Nothing else
 // is kept: no accounts, no readings, no passwords. Log lines carry no patient data, only step kinds.
@@ -19,10 +24,18 @@
 //   release(id, data, expiresAt)           -> void (saves data, ends the claim)
 //   remove(id)                             -> void
 //   sweep(now)                             -> void (drops expired sessions)
+//
+// A push store keeps reminder subscriptions (one row per device) and the VAPID keys:
+//   getKeys() -> { publicKey, privateJwk } | null      saveKeys(keys) -> void
+//   get(endpoint) -> row | null    upsert(row) -> void    update(endpoint, fields) -> void    remove(endpoint) -> void
+//   list() -> rows with a reminder time                   markDone(patient, at) -> void
+//   markSent(endpoint, date) -> bool   (true only for the first call per device per date: one reminder a day)
+// row: { endpoint, p256dh, auth, device, patient, remind_at, tz, last_sent_on, done_at }
 
 import { CareConsole, CareConsoleError, SignInError } from 'careconsole-runner/src/client.js';
 import { readScreen, act, pageErrors, StepProblem } from './screens.js';
 import { newToken, isToken, idFor, seal, unseal } from './vault.js';
+import { newVapidKeys, sendPush, patientKey, localParts, validTimeZone, reminderDue, REMINDER } from './push.js';
 
 const MAX_BODY = 32 * 1024;
 const IDLE_MS = 12 * 60 * 1000; // CareConsole signs patients out after ~13 minutes idle
@@ -44,6 +57,10 @@ class HttpError extends Error {
 }
 
 const SIGNED_OUT_BY_CC = 'CareConsole signed you out (it does that after a few minutes without activity). Please sign in again.';
+const clock = (hhmm) => {
+  const [h, m] = hhmm.split(':').map(Number);
+  return `${((h + 11) % 12) + 1}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
+};
 
 /**
  * @param {object} o
@@ -55,11 +72,39 @@ const SIGNED_OUT_BY_CC = 'CareConsole signed you out (it does that after a few m
  * @param {(what:string)=>void} [o.log]
  * @param {(cc:CareConsole)=>void} [o.onClient] test hook / mapping aid
  * @param {object} [o.clientOptions]      extra CareConsole client options (e.g. trace)
+ * @param {object} [o.pushStore]          see above; without it the /push routes answer 404
+ * @param {string} [o.pushSubject]        contact for push services (the site's https address)
+ * @param {typeof fetch} [o.pushFetch]    for talking to push services
+ * @param {() => Date} [o.now]
  */
-export function createApi({ baseUrl, target, store, allowedOrigins = [], fetch = globalThis.fetch, log = () => {}, clientOptions = {} }) {
+export function createApi({
+  baseUrl, target, store, allowedOrigins = [], fetch = globalThis.fetch, log = () => {}, clientOptions = {},
+  pushStore = null, pushSubject = 'https://ccweb.benborne.net', pushFetch = globalThis.fetch, now = () => new Date(),
+}) {
   const allowed = new Set(allowedOrigins.map((o) => new URL(o).origin));
   const client = (state = null) => new CareConsole(baseUrl, { fetch, state, ...clientOptions });
   const later = (ms) => new Date(Date.now() + ms).toISOString();
+
+  // VAPID keys: made on first use and kept in the push store, so there's nothing to set up by hand.
+  let keysPromise = null;
+  const pushKeys = () => (keysPromise ??= (async () => {
+    let keys = await pushStore.getKeys();
+    if (!keys) {
+      await pushStore.saveKeys(await newVapidKeys()).catch(() => {}); // a race loses here and re-reads
+      keys = await pushStore.getKeys();
+    }
+    return keys;
+  })().catch((e) => {
+    keysPromise = null;
+    throw e;
+  }));
+  const patientFor = async (username) => (pushStore ? patientKey(username, await pushKeys()) : null);
+  // Today's check-in is done: no reminder for this patient today. Never blocks or fails a step.
+  const markDone = (patient) => {
+    if (pushStore && patient) pushStore.markDone(patient, now().toISOString()).catch(() => log('push store error (markDone)'));
+  };
+  const push = (sub, msg) => pushKeys().then((keys) => sendPush(sub, msg, { keys, subject: pushSubject, fetch: pushFetch }));
+  let lastRun = 0; // when reminders last ran (see /push/run)
 
   return async function handle(request, { selfOrigin = null } = {}) {
     const url = new URL(request.url);
@@ -117,14 +162,17 @@ export function createApi({ baseUrl, target, store, allowedOrigins = [], fetch =
         }
         const newTok = newToken();
         const newId = await idFor(newTok);
+        // Which patient this session is (keyed hash, for reminders only); kept sealed with the session.
+        const patient = await patientFor(username).catch(() => null);
         try {
-          await store.create(newId, await seal(newTok, newId, cc.state()), later(IDLE_MS));
+          await store.create(newId, await seal(newTok, newId, { ...cc.state(), patient }), later(IDLE_MS));
         } catch (e) {
           await cc.signOut().catch(() => {});
           if (e?.message === 'busy') return json(503, { problems: ['Too many people are signed in right now. Please try again in a few minutes.'] });
           throw e;
         }
         const { screen } = readScreen(cc);
+        if (screen.kind === 'done-today') markDone(patient);
         log(`signed in (${screen.kind})`);
         return json(200, { token: newTok, screen });
       }
@@ -133,6 +181,11 @@ export function createApi({ baseUrl, target, store, allowedOrigins = [], fetch =
         if (id) await endSession(token, id);
         log('signed out');
         return json(200, { ok: true });
+      }
+
+      if (route.startsWith('/push/')) {
+        if (!pushStore) throw new HttpError(404, 'Reminders aren’t set up on this server.');
+        return await pushRoute(request, route, id ? { token, id } : null, json);
       }
 
       if (!id) return json(401, { problems: ['Please sign in.'], signedOut: true });
@@ -155,7 +208,8 @@ export function createApi({ baseUrl, target, store, allowedOrigins = [], fetch =
         if (claimed === 'busy') return json(409, { problems: ['Still working on your last answer…'] });
         if (!claimed) return json(401, { problems: ['Please sign in.'], signedOut: true });
 
-        const cc = client(await unseal(token, id, claimed.data));
+        const saved = await unseal(token, id, claimed.data);
+        const cc = client(saved);
         let keep = true; // save the session again when done (false once CareConsole has signed out)
         try {
           const before = readScreen(cc);
@@ -178,6 +232,7 @@ export function createApi({ baseUrl, target, store, allowedOrigins = [], fetch =
           }
 
           const after = readScreen(cc);
+          if (before.screen.kind === 'end' || (after.screen.kind === 'done-today' && before.screen.kind !== 'done-today')) markDone(saved.patient);
           if (after.screen.kind === 'signed-out') {
             keep = false;
             log(`step done (${before.screen.kind}) → signed out`);
@@ -200,7 +255,7 @@ export function createApi({ baseUrl, target, store, allowedOrigins = [], fetch =
           return json(200, { screen: after.screen });
         } finally {
           // Whatever happened, keep CareConsole's latest page and cookies (a submit may have gone through).
-          if (keep) await store.release(id, await seal(token, id, cc.state()), later(IDLE_MS));
+          if (keep) await store.release(id, await seal(token, id, { ...cc.state(), patient: saved.patient ?? null }), later(IDLE_MS));
           else await store.remove(id);
         }
       }
@@ -226,6 +281,97 @@ export function createApi({ baseUrl, target, store, allowedOrigins = [], fetch =
       }
     }
     await store.remove(id);
+  }
+
+  // Sends one message to one device; forgets the device if its push service says it's gone.
+  async function pushToDevice(row, msg) {
+    try {
+      const status = await push(row, msg);
+      if (status === 404 || status === 410) {
+        await pushStore.remove(row.endpoint);
+        return 'gone';
+      }
+      if (status >= 200 && status < 300) return 'sent';
+      log(`push refused (${status})`);
+      return 'refused';
+    } catch (e) {
+      log(`push failed (${e?.name})`);
+      return 'failed';
+    }
+  }
+
+  async function pushRoute(request, route, session, json) {
+    if (request.method === 'GET' && route === '/push/key') return json(200, { key: (await pushKeys()).publicKey });
+    if (request.method !== 'POST') throw new HttpError(404, 'Not found.');
+
+    // The scheduler calls this every few minutes. Safe to call any number of times: each device gets at
+    // most one reminder a day (markSent only succeeds once per device per day).
+    if (route === '/push/run') {
+      if (now().getTime() - lastRun < 20000) return json(200, { sent: 0, skipped: 'ran moments ago' });
+      lastRun = now().getTime();
+      const at = now();
+      let sent = 0;
+      for (const row of await pushStore.list()) {
+        if (!reminderDue(row, at)) continue;
+        if (!(await pushStore.markSent(row.endpoint, localParts(at, row.tz).date))) continue;
+        if ((await pushToDevice(row, REMINDER)) === 'sent') sent++;
+      }
+      if (sent) log(`reminders sent (${sent})`);
+      return json(200, { sent });
+    }
+
+    const body = await readJson(request);
+    const endpoint = typeof body.endpoint === 'string' ? body.endpoint : body.subscription?.endpoint;
+    if (typeof endpoint !== 'string' || !/^https:\/\/[^\s]{8,}$/.test(endpoint) || endpoint.length > 1024) {
+      throw new HttpError(400, 'This device didn’t give a usable notification address.');
+    }
+
+    if (route === '/push/subscribe') {
+      // Turning reminders on needs a signed-in patient, so the reminder can skip days they already checked in.
+      if (!session) return json(401, { problems: ['Please sign in.'], signedOut: true });
+      const row = await store.get(session.id, new Date().toISOString());
+      if (!row) return json(401, { problems: ['Please sign in.'], signedOut: true });
+      const { patient = null } = await unseal(session.token, session.id, row.data);
+      const keys = body.subscription?.keys;
+      const remindAt = /^([01]\d|2[0-3]):[0-5]\d$/.test(body.remindAt) ? body.remindAt : null;
+      if (typeof keys?.p256dh !== 'string' || typeof keys?.auth !== 'string' || keys.p256dh.length > 200 || keys.auth.length > 100) {
+        throw new HttpError(400, 'This device didn’t give a usable notification address.');
+      }
+      if (!remindAt) throw new HttpError(400, 'Choose a reminder time.');
+      if (!validTimeZone(body.tz)) throw new HttpError(400, 'This device didn’t say which time zone it’s in.');
+      const existing = await pushStore.get(endpoint);
+      const today = localParts(now(), body.tz);
+      await pushStore.upsert({
+        endpoint, p256dh: keys.p256dh, auth: keys.auth,
+        device: typeof body.device === 'string' ? body.device.slice(0, 40) : null,
+        patient, remind_at: remindAt, tz: body.tz,
+        // A time already passed today starts tomorrow, so changing the time doesn't fire at once.
+        last_sent_on: existing?.last_sent_on === today.date || today.time >= remindAt ? today.date : null,
+        done_at: existing?.patient === patient ? existing?.done_at ?? null : null,
+      });
+      log(existing ? 'reminder changed' : 'reminder on');
+      if (!existing && body.greet !== false) {
+        await pushToDevice({ endpoint, p256dh: keys.p256dh, auth: keys.auth }, {
+          title: 'Reminders are on', body: `We’ll remind you at ${clock(remindAt)} on days you haven’t checked in yet.`, tag: 'welcome',
+        });
+      }
+      return json(200, { on: true, remindAt, tz: body.tz });
+    }
+
+    const row = await pushStore.get(endpoint);
+    if (route === '/push/status') return json(200, row ? { on: true, remindAt: row.remind_at, tz: row.tz } : { on: false });
+    if (route === '/push/unsubscribe') {
+      if (row) await pushStore.remove(endpoint);
+      log('reminder off');
+      return json(200, { on: false });
+    }
+    if (route === '/push/test') {
+      if (!row) return json(404, { problems: ['Reminders aren’t on for this device.'], on: false });
+      const result = await pushToDevice(row, { title: 'Test reminder', body: 'This is how your daily check-in reminder will look.', tag: 'test' });
+      if (result !== 'sent') return json(502, { problems: [result === 'gone' ? 'This device stopped accepting notifications. Turn reminders off and on again.' : 'The notification service didn’t take the message. Please try again.'], on: result !== 'gone' });
+      return json(200, { sent: true });
+    }
+    throw new HttpError(404, 'Not found.');
   }
 }
 
@@ -278,6 +424,27 @@ export function memoryStore({ max = 200 } = {}) {
     },
     get size() {
       return rows.size;
+    },
+  };
+}
+
+/** Reminder subscriptions and VAPID keys in memory (the local server). Lost on restart. */
+export function memoryPushStore() {
+  const rows = new Map();
+  let keys = null;
+  return {
+    async getKeys() { return keys; },
+    async saveKeys(k) { keys ??= k; },
+    async get(endpoint) { return rows.has(endpoint) ? { ...rows.get(endpoint) } : null; },
+    async upsert(row) { rows.set(row.endpoint, { ...row }); },
+    async remove(endpoint) { rows.delete(endpoint); },
+    async list() { return [...rows.values()].filter((r) => r.remind_at).map((r) => ({ ...r })); },
+    async markDone(patient, at) { for (const r of rows.values()) if (r.patient === patient) r.done_at = at; },
+    async markSent(endpoint, date) {
+      const r = rows.get(endpoint);
+      if (!r || r.last_sent_on === date) return false;
+      r.last_sent_on = date;
+      return true;
     },
   };
 }

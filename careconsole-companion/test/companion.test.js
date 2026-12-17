@@ -487,6 +487,174 @@ await test('hosted layout: the page on another site (like GitHub Pages) uses the
     statics.close();
   }
 });
+// ---------------------------------------------------------------- installable app, reminders, Bluetooth
+
+await test('installable: manifest, service worker and icons are served', async () => {
+  const man = await fetch(app.url + '/manifest.webmanifest');
+  assert.equal(man.status, 200);
+  assert.match(man.headers.get('content-type'), /manifest\+json/);
+  const m = await man.json();
+  assert.equal(m.display, 'standalone');
+  for (const icon of m.icons) assert.equal((await fetch(new URL(icon.src, app.url + '/')).then((r) => r.status)), 200, icon.src);
+  assert.ok(m.icons.some((i) => i.purpose === 'maskable'));
+  for (const p of ['/sw.js', '/boot.js', '/ble.js', '/device.js', '/icons/apple-touch-icon.png']) assert.equal((await fetch(app.url + p)).status, 200, p);
+  const html = await (await fetch(app.url + '/')).text();
+  assert.match(html, /rel="manifest"/);
+  assert.match(html, /rel="apple-touch-icon"/);
+});
+
+await test('Bluetooth: blood pressure readings decode (SFLOAT, kPa, timestamp, pulse, status flags)', async () => {
+  const { sfloat, parseMeasurement } = await import('../public/ble.js');
+  assert.equal(sfloat(0x0072), 114);
+  assert.equal(sfloat(0xf4b5), 120.5); // exponent -1, mantissa 1205
+  assert.equal(sfloat(0x0fff), -1); // negative mantissa
+  assert.equal(sfloat(0x07ff), null); // NaN
+  // mmHg + timestamp + pulse + status (irregular pulse), as a UA-651BLE sends it
+  const b = new DataView(new ArrayBuffer(18));
+  b.setUint8(0, 0x16);
+  b.setUint16(1, 128, true); b.setUint16(3, 82, true); b.setUint16(5, 97, true);
+  b.setUint16(7, 2026, true); [12, 17, 9, 41, 5].forEach((v, i) => b.setUint8(9 + i, v));
+  b.setUint16(14, 71, true);
+  b.setUint16(16, 0x0004, true);
+  const r = parseMeasurement(b);
+  assert.deepEqual([r.systolic, r.diastolic, r.map, r.pulse], [128, 82, 97, 71]);
+  assert.equal(r.takenAt.getTime(), new Date(2026, 11, 17, 9, 41, 5).getTime());
+  assert.equal(r.irregular, true);
+  assert.equal(r.moved, false);
+  // kPa, no timestamp or pulse: 16.0 kPa = 120 mmHg (exponent -1, mantissa 160)
+  const k = new DataView(new ArrayBuffer(7));
+  k.setUint8(0, 0x01);
+  k.setUint16(1, 0xf0a0, true); k.setUint16(3, 0xf06b, true); k.setUint16(5, 0xf07f, true);
+  const kr = parseMeasurement(k);
+  assert.deepEqual([kr.systolic, kr.diastolic, kr.pulse, kr.takenAt], [120, 80, null, null]);
+});
+
+await test('reminders: subscribe, one a day at the chosen time, skipped after a check-in, test, gone devices dropped', async () => {
+  // Stand-ins: push services (record what's sent) and the clock (Chicago time zone).
+  const sent = [];
+  let reply = 201;
+  const pushFetch = async (url, init) => {
+    sent.push({ url, headers: init.headers, bytes: init.body.length });
+    return new Response(null, { status: reply });
+  };
+  let clock = new Date('2026-12-17T14:00:00Z'); // 8:00 AM in Chicago
+  const at = (iso) => (clock = new Date(iso));
+  const api = await startCompanion({ baseUrl, target: { kind: 'mock', host: 'mock' }, port: 0, pushFetch, now: () => clock });
+  try {
+    const c = new Client(api.url);
+    const key = await c.req('GET', '/api/push/key');
+    assert.equal(key.status, 200);
+    assert.match(key.key, /^[\w-]{87}$/); // raw P-256 point, base64url
+
+    // A device's subscription, as a browser would make it.
+    const ua = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+    const b64u = (buf) => Buffer.from(buf).toString('base64url');
+    const subscription = {
+      endpoint: 'https://push.example.test/send/device-1',
+      keys: { p256dh: b64u(await crypto.subtle.exportKey('raw', ua.publicKey)), auth: b64u(crypto.getRandomValues(new Uint8Array(16))) },
+    };
+    const body = { subscription, remindAt: '09:00', tz: 'America/Chicago', device: 'Android' };
+
+    assert.equal((await c.req('POST', '/api/push/subscribe', body)).status, 401, 'needs sign-in');
+    await c.signIn('remind-user');
+    assert.equal((await c.req('POST', '/api/push/subscribe', { ...body, tz: 'Not/AZone' })).status, 400);
+    assert.equal((await c.req('POST', '/api/push/subscribe', { ...body, remindAt: '9am' })).status, 400);
+    const on = await c.req('POST', '/api/push/subscribe', body);
+    assert.equal(on.status, 200, JSON.stringify(on.problems));
+    assert.equal(sent.length, 1, 'a welcome notification');
+    assert.match(sent[0].headers.authorization, new RegExp(`^vapid t=[\\w-]+\\.[\\w-]+\\.[\\w-]+, k=${key.key}$`));
+    assert.equal(sent[0].headers['content-encoding'], 'aes128gcm');
+    assert.equal((await c.req('POST', '/api/push/status', { endpoint: subscription.endpoint })).remindAt, '09:00');
+
+    const run = async () => (await c.req('POST', '/api/push/run', {})).sent;
+    at('2026-12-17T14:30:00Z'); assert.equal(await run(), 0, '8:30, not yet');
+    at('2026-12-17T15:02:00Z'); assert.equal(await run(), 1, '9:02, due');
+    at('2026-12-17T15:20:00Z'); assert.equal(await run(), 0, 'already sent today');
+    at('2026-12-18T15:01:00Z'); assert.equal(await run(), 1, 'next day');
+    assert.equal(sent.length, 3);
+
+    // Day 3: the patient checks in before 9, so no reminder that day.
+    at('2026-12-19T13:00:00Z');
+    await c.signIn('remind-user');
+    await walk(c);
+    at('2026-12-19T15:05:00Z'); assert.equal(await run(), 0, 'checked in already');
+    at('2026-12-20T15:05:00Z'); assert.equal(await run(), 1, 'back the day after');
+
+    // Test notification; then the device disappears (410) and is forgotten.
+    await c.signIn('remind-user');
+    assert.equal((await c.req('POST', '/api/push/test', { endpoint: subscription.endpoint })).status, 200);
+    reply = 410;
+    assert.equal((await c.req('POST', '/api/push/test', { endpoint: subscription.endpoint })).status, 502);
+    assert.equal((await c.req('POST', '/api/push/status', { endpoint: subscription.endpoint })).on, false);
+
+    // Turning off.
+    reply = 201;
+    at('2026-12-20T20:00:00Z'); // 2 PM: a time already past today starts tomorrow
+    assert.equal((await c.req('POST', '/api/push/subscribe', body)).status, 200);
+    at('2026-12-20T20:01:00Z'); assert.equal(await run(), 0);
+    assert.equal((await c.req('POST', '/api/push/unsubscribe', { endpoint: subscription.endpoint })).on, false);
+    at('2026-12-21T15:05:00Z'); assert.equal(await run(), 0, 'off');
+  } finally {
+    await api.close();
+  }
+});
+
+await test('Bluetooth in the page (practice monitor): pair, take a reading, saved to CareConsole automatically', async () => {
+  submissions.length = 0;
+  const browser = await chromium.launch({ channel });
+  const page = await browser.newPage();
+  try {
+    await page.goto(app.url);
+    await page.getByRole('button', { name: 'Install the app on this device' }).waitFor();
+    await page.getByLabel('Username').fill('ble-user');
+    await page.getByLabel('Password').fill('x');
+    await page.getByRole('button', { name: 'Sign in' }).click();
+    await page.getByRole('button', { name: 'Start check-in' }).click();
+
+    // Walk to the blood pressure step.
+    for (let i = 0; i < 40 && !(await page.getByLabel(/Systolic/).count()); i++) {
+      await page.waitForFunction(() => ![...document.querySelectorAll('button')].some((b) => b.disabled));
+      if (await page.getByLabel(/Systolic/).count()) break;
+      const legend = page.locator('fieldset.big legend');
+      if (await legend.count()) {
+        const q = await legend.innerText();
+        await page.locator('fieldset.big').getByText(/blood pressure/i.test(q) ? 'Yes' : 'No', { exact: true }).click();
+        await page.getByRole('button', { name: 'Next' }).click();
+      } else await page.locator('button.primary').click();
+    }
+
+    // Not paired yet: pair from the step itself.
+    await page.getByRole('button', { name: 'Pair monitor' }).click();
+    const dlg = page.getByRole('dialog', { name: 'Pair your blood pressure monitor' });
+    await dlg.getByText('Pr', { exact: true }).first().waitFor();
+    await dlg.getByRole('button', { name: 'Find my monitor' }).click();
+    await dlg.getByText('Paired with A&D_UA-651 (practice).').waitFor();
+    await dlg.getByRole('button', { name: 'Done' }).click();
+
+    // Take a reading: the practice monitor "measures" and the reading is saved without typing.
+    await page.getByRole('button', { name: 'Take reading with monitor' }).click();
+    await page.getByRole('dialog', { name: 'Take your blood pressure' }).getByText('Waiting for your monitor', { exact: false }).waitFor();
+    await page.getByText(/Saved from your monitor: \d+\/\d+ mmHg, pulse \d+\./).waitFor({ timeout: 20000 });
+    assert.equal(await page.getByLabel(/Systolic/).count(), 0, 'moved past the blood pressure step');
+    const bp = submissions.find((s) => /(^|[^\d])\d{2,3}\/\d{2,3}\/\d{2,3}([^\d]|$)/.test(s.form?.hftabMultiSelf_0 ?? ''));
+    assert.ok(bp, 'a blood pressure reading reached CareConsole');
+    assert.ok(submissions.every((s) => s.accepted));
+
+    // Account: the paired monitor, reminders, and install steps.
+    await page.evaluate(() => document.querySelector('[data-tab=account]:not(.tabs *)')?.click() ?? document.querySelector('[data-tab=account]').click());
+    await page.getByRole('heading', { name: 'Account' }).waitFor();
+    await page.locator('#monitor-card').getByText('A&D_UA-651 (practice)').waitFor();
+    await page.locator('#reminder-card').getByRole('button', { name: 'Turn on reminders' }).waitFor();
+    await page.getByRole('button', { name: 'Install CareConsole' }).click();
+    await page.getByRole('dialog', { name: 'Install CareConsole' }).getByText('install icon').waitFor();
+    await page.keyboard.press('Escape');
+    await page.locator('#monitor-card').getByRole('button', { name: 'Forget monitor' }).click();
+    await page.locator('#monitor-card').getByRole('button', { name: 'Pair monitor' }).waitFor();
+  } finally {
+    await browser.close();
+  }
+});
+
 await app.close();
 mock.close();
 console.log(`\n${passed}/${passed + failed} passed`);

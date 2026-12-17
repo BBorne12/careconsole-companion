@@ -452,3 +452,60 @@ body[data-layout="focus"] { background: #18587d; }
 .k-steps { --accent: var(--k-steps); } .k-pain { --accent: var(--k-pain); } .k-other { --accent: var(--k-other); }
 .auth .done-ico { width: 52px; height: 52px; border-radius: 50%; background: var(--grad); color: #fff; display: grid; place-items: center; margin-bottom: 16px; box-shadow: 0 12px 24px -12px rgba(42, 134, 180, .9); }
 .auth .done-ico svg { width: 26px; height: 26px; }
+
+/* ------------------------------------------------------------------ install, reminders, devices */
+[hidden] { display: none !important; }
+.btn.link { background: none; color: var(--cyan-ink); padding: 10px 4px; text-decoration: underline; text-underline-offset: 3px; font-weight: 600; }
+.btn.link:hover { color: var(--cyan-d); }
+.btn.wide { width: 100%; }
+.btn-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 14px; }
+.acct .btn-row .btn { margin-top: 0; }
+.acct h2 { display: flex; align-items: center; gap: 8px; }
+.h2-ic { width: 18px; height: 18px; color: var(--cyan-d); flex: none; }
+.ok-note { margin-top: 12px; font-size: 13.5px; color: var(--ok) !important; font-weight: 500; }
+.time-row { display: flex; align-items: center; gap: 12px; margin-top: 14px; flex-wrap: wrap; }
+.time-row label { font-size: 14px; font-weight: 500; color: var(--ink-2); }
+.input.time { width: auto; min-width: 130px; padding: 10px 12px; }
+.dev-sub { font-size: 13px !important; color: var(--muted) !important; margin-bottom: 8px; }
+.dev-row { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 16px; background: var(--cyan-bg); margin: 4px 0 12px; }
+.dev-row strong { display: block; font-size: 14.5px; font-weight: 600; }
+.dev-row small { font-size: 12.5px; color: var(--muted); }
+.dev-dot { width: 10px; height: 10px; border-radius: 50%; background: #22b35e; box-shadow: 0 0 0 4px rgba(34, 179, 94, .18); flex: none; }
+.auth-install { text-align: center; margin-top: 6px; }
+.auth-install .btn { font-size: 14px; }
+
+/* dialogs */
+.dlg { margin: auto; border: 0; padding: 0; border-radius: 26px; width: min(520px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); background: var(--card); color: var(--ink); box-shadow: 0 30px 80px -20px rgba(10, 30, 50, .45); }
+.dlg::backdrop { background: rgba(12, 28, 40, .5); backdrop-filter: blur(2px); }
+.dlg-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 22px 22px 6px; }
+.dlg-head h2 { font-size: 19px; font-weight: 600; letter-spacing: -.01em; }
+.dlg-x { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; color: var(--muted); flex: none; }
+.dlg-x:hover { background: #f0f4f6; }
+.dlg-x svg { width: 18px; height: 18px; }
+.dlg-body { padding: 6px 22px 22px; display: flex; flex-direction: column; gap: 14px; }
+.dlg-lead { font-size: 14.5px; color: var(--ink-2); }
+.dlg-note { font-size: 13px; color: var(--muted); background: #f5f8fa; border-radius: 14px; padding: 10px 12px; }
+.steps { list-style: none; counter-reset: s; display: flex; flex-direction: column; gap: 12px; }
+.steps li { counter-increment: s; display: grid; grid-template-columns: 28px 1fr; gap: 12px; font-size: 14.5px; line-height: 1.5; }
+.steps li::before { content: counter(s); width: 28px; height: 28px; border-radius: 50%; background: var(--cyan-bg); color: var(--cyan-ink); font-weight: 600; font-size: 13px; display: grid; place-items: center; }
+.steps strong { font-weight: 600; }
+.dlg-status { font-size: 14px; font-weight: 500; color: var(--ink-2); min-height: 1.5em; display: flex; align-items: center; gap: 10px; }
+.dlg-status.bad { flex-wrap: wrap; }
+.dlg-status:empty { display: none; }
+.dlg-status.busy::before { content: ''; width: 16px; height: 16px; border-radius: 50%; border: 2.5px solid var(--cyan-bg); border-top-color: var(--cyan-d); animation: spin .8s linear infinite; flex: none; }
+.dlg-status.ok { color: var(--ok); }
+.dlg-status.bad { color: var(--err); }
+.inline-link { color: var(--cyan-ink); text-decoration: underline; font-weight: 600; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .dlg-status.busy::before { animation-duration: 2.4s; } }
+
+/* blood pressure step: monitor panel (on the focus gradient) */
+.monitor { margin-top: 22px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.monitor:empty { display: none; }
+.monitor-btn { display: inline-flex; align-items: center; gap: 10px; background: #fff; color: #134e6f; font-weight: 600; font-size: 15px; padding: 13px 20px; border-radius: 99px; box-shadow: 0 12px 30px -12px rgba(0, 0, 0, .35); }
+.monitor-btn svg { width: 18px; height: 18px; }
+.monitor-btn.ghost { background: rgba(255, 255, 255, .14); color: #fff; border: 1.5px solid rgba(255, 255, 255, .45); box-shadow: none; padding: 9px 16px; font-size: 14px; }
+.monitor-btn:focus-visible { box-shadow: 0 0 0 3px rgba(255, 255, 255, .7); outline: none; }
+.monitor-or { font-size: 13.5px; opacity: .85; }
+.monitor-note { display: flex; gap: 10px; align-items: flex-start; font-size: 13.5px; line-height: 1.5; opacity: .92; flex: 1 1 260px; }
+.monitor-note svg { width: 18px; height: 18px; flex: none; margin-top: 2px; }
