@@ -10,7 +10,7 @@
   "scripts": {
     "start": "node src/cli.js",
     "mock": "node test/mock-server.js",
-    "test": "node test/run-against-mock.js"
+    "test": "node test/client-against-mock.js && node test/run-against-mock.js"
   },
   "engines": {
     "node": ">=18"

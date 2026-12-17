@@ -1,8 +1,8 @@
 {
   "name": "careconsole-companion",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "Prototype companion site: patients enter readings here; they are sent through CareConsole Web's own pages by careconsole-runner.",
+  "description": "Prototype companion site: patients sign in with their CareConsole account and answer here; each answer is submitted through CareConsole Web's own forms.",
   "type": "module",
   "scripts": {
     "dev": "node src/server.js --mock",
@@ -14,7 +14,9 @@
     "node": ">=20"
   },
   "dependencies": {
-    "careconsole-runner": "file:../careconsole-runner",
+    "careconsole-runner": "file:../careconsole-runner"
+  },
+  "devDependencies": {
     "playwright": "^1.49.0"
   }
 }

@@ -1,34 +1,39 @@
-// One CareConsole browser session per signed-in patient, held in memory only.
-// The password is typed into CareConsole's login page once and not kept.
+// One CareConsole session per signed-in patient, held in memory only: CareConsole's cookies and the page
+// it last sent. The password is sent to CareConsole's login page once and not kept.
 
 import { randomBytes } from 'node:crypto';
-import { chromium } from 'playwright';
-import { signIn } from 'careconsole-runner/src/runner.js';
-import { signOutOfCareConsole } from './screens.js';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { CareConsole } from 'careconsole-runner/src/client.js';
 
-export function createSessions({ baseUrl, channel, headless = true, slowMo = 0, idleMs = 12 * 60 * 1000, maxSessions = 10 }) {
-  const sessions = new Map(); // sid -> { context, page, lastUsed, busy }
-  let browserPromise = null;
+// Mapping aid (--capture <dir>, never on by default): writes each exchange with CareConsole to <dir>.
+// Sign-in values are never written; the big WebForms state fields are reduced to their length.
+// The files hold patient data from the pages: keep them private and delete them after use.
+function captureTo(dir) {
+  mkdirSync(dir, { recursive: true });
+  let n = 0;
+  return (x) => {
+    const i = String(++n).padStart(3, '0');
+    const form = x.form?.map(([k, v]) => [
+      k,
+      /login\.aspx/i.test(x.url) && /uid|prol|pass|pwd|user/i.test(k) ? '[not recorded]' : /^(__VIEWSTATE|__EVENTVALIDATION)$/.test(k) ? `[${v.length} chars]` : v,
+    ]);
+    writeFileSync(join(dir, `${i}.json`), JSON.stringify({ method: x.method, url: x.url, status: x.status, location: x.location, form }, null, 2));
+    if (x.html) writeFileSync(join(dir, `${i}.html`), x.html.replace(/(id="(?:__VIEWSTATE|__EVENTVALIDATION)" value=")[^"]*/g, '$1[removed]'));
+  };
+}
 
-  const browser = () =>
-    (browserPromise ??= chromium.launch({ headless, channel, slowMo }).catch((e) => {
-      browserPromise = null;
-      throw e;
-    }));
+export function createSessions({ baseUrl, idleMs = 12 * 60 * 1000, maxSessions = 200, fetch = globalThis.fetch, captureDir = null }) {
+  const sessions = new Map(); // sid -> { cc, lastUsed, busy }
+  const trace = captureDir ? captureTo(captureDir) : null;
 
   async function create(username, password) {
     if (sessions.size >= maxSessions) throw new Error('busy');
-    const context = await (await browser()).newContext();
-    try {
-      const page = await context.newPage();
-      await signIn(page, baseUrl, username, password);
-      const sid = randomBytes(32).toString('base64url');
-      sessions.set(sid, { context, page, lastUsed: Date.now(), busy: false });
-      return sid;
-    } catch (e) {
-      await context.close().catch(() => {});
-      throw e;
-    }
+    const cc = new CareConsole(baseUrl, { fetch, trace });
+    await cc.signIn(username, password);
+    const sid = randomBytes(32).toString('base64url');
+    sessions.set(sid, { cc, lastUsed: Date.now(), busy: false });
+    return sid;
   }
 
   function get(sid) {
@@ -41,8 +46,7 @@ export function createSessions({ baseUrl, channel, headless = true, slowMo = 0, 
     const s = sessions.get(sid);
     if (!s) return;
     sessions.delete(sid);
-    if (signOut) await signOutOfCareConsole(s.page);
-    await s.context.close().catch(() => {});
+    if (signOut) await s.cc.signOut();
   }
 
   // CareConsole signs patients out after ~13 minutes idle; drop ours a bit earlier.
@@ -55,8 +59,6 @@ export function createSessions({ baseUrl, channel, headless = true, slowMo = 0, 
   async function closeAll() {
     clearInterval(sweeper);
     await Promise.all([...sessions.keys()].map((sid) => end(sid)));
-    const b = await browserPromise?.catch(() => null);
-    await b?.close();
   }
 
   return { create, get, end, closeAll, get size() { return sessions.size; } };

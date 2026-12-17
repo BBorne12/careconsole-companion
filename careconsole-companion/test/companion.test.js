@@ -6,10 +6,11 @@ import { chromium } from 'playwright';
 import { startMock, submissions } from 'careconsole-runner/test/mock-server.js';
 import { startCompanion } from '../src/server.js';
 
+// Browser for the UI tests only (the companion itself talks to CareConsole without one).
 const channel = process.env.CC_CHANNEL || (process.platform === 'win32' ? 'msedge' : undefined);
 const mock = await startMock(0);
 const baseUrl = `http://localhost:${mock.address().port}`;
-const app = await startCompanion({ baseUrl, target: { kind: 'mock', host: 'mock' }, port: 0, channel });
+const app = await startCompanion({ baseUrl, target: { kind: 'mock', host: 'mock' }, port: 0 });
 
 const pad = (n) => String(n).padStart(2, '0');
 const d = new Date(Date.now() - 60 * 60 * 1000); // an hour ago, local time
@@ -384,7 +385,7 @@ await test('trend charts: drawn from four weeks of readings, keyboard readout, t
 
 await test('hosted settings: access code gate, fixed public origin, secure cookies, health check', async () => {
   const PUBLIC = 'https://companion.example.test';
-  const hosted = await startCompanion({ baseUrl, target: { kind: 'mock', host: 'mock' }, port: 0, channel, publicUrl: PUBLIC, accessCode: 'let-me-in' });
+  const hosted = await startCompanion({ baseUrl, target: { kind: 'mock', host: 'mock' }, port: 0, publicUrl: PUBLIC, accessCode: 'let-me-in' });
   try {
     const c = new Client(hosted.url, PUBLIC);
     assert.equal((await c.req('GET', '/healthz')).ok, true);

@@ -187,11 +187,17 @@ const page = (body, scripts = '') => `<!DOCTYPE html><html><head><title>CareCons
 <style>body{font-family:sans-serif;max-width:800px;margin:auto} td[onclick]{cursor:pointer;background:#666;color:#fff;padding:6px 40px}
 .sel{background:#5b2be0!important} .err{color:red;display:none} #btnNext[disabled]{background:#999}</style></head><body>${body}${scripts}</body></html>`;
 
+// Field names, hidden panels and messages as on the real login.aspx (recorded 2026-12-17).
 function loginPage(msg = '') {
-  return page(`<h2>Welcome!</h2><form method="post" action="./login.aspx">
-  <table><tr><td>Username *</td><td><input type="text" name="txtUserName"></td></tr>
-  <tr><td>Password *</td><td><input type="password" name="txtPassword"></td></tr></table>
-  <input type="submit" name="btnLogin" value="Log In"> <span class="msg">${msg}</span></form>`);
+  return page(`<h2>Welcome!</h2><form name="Form2" method="post" action="./login.aspx" id="Form2">
+  <input type="hidden" name="__EVENTTARGET" id="__EVENTTARGET" value="" /><input type="hidden" name="__EVENTARGUMENT" id="__EVENTARGUMENT" value="" />
+  <input type="hidden" name="__VIEWSTATE" id="__VIEWSTATE" value="login" /><input type="hidden" name="__EVENTVALIDATION" id="__EVENTVALIDATION" value="ev" />
+  <input type="hidden" name="hfFocusCtrlId" id="hfFocusCtrlId" value="txtUID" />
+  <table><tr id="rowMsgLineMainLogin"${msg ? '' : ' style="display:none;"'}><td><span id="lblErrorMainLogin" class="errMsg"${msg ? '' : ' style="display:none;"'}>${msg}</span></td></tr>
+  <tr><td>Username *</td><td><input name="txtUID" type="text" id="txtUID" maxlength="50" /></td></tr>
+  <tr><td>Password *</td><td><input name="tbProl" type="password" maxlength="50" id="tbProl" autocomplete="off" /></td></tr>
+  <tr><td><input type="submit" name="Button1" value="LOGIN" id="Button1" class="login-btn" aria-label="Log In" /></td></tr>
+  <tr id="tblRowChangePwd" style="display:none;"><td><input name="txtOldPassword" type="password" id="txtOldPassword" /><input name="txtNewPassword" type="password" id="txtNewPassword" /></td></tr></table></form>`);
 }
 
 // What the real site shows when today's session is already done (captured 2026-12-16).
@@ -237,6 +243,11 @@ function extraEntryPage(tile, serverError = '') {
   return surveyPage(-1, serverError, { step: { ...step, text: `Please, enter your ${tile.alt}` }, action: EXTRA_ACTION, groupId: tile.id });
 }
 
+// The real site stamps each page with hfMasterPageToken (a timestamp); the mock stamps "<page>-<n>"
+// and only accepts a post carrying a stamp for the page the patient is on.
+let tokenSeq = 0;
+const issueToken = (key) => `${key}-${++tokenSeq}`;
+
 // ctx (for the "Take Another Vital" entry pages): { step, action, groupId }
 function surveyPage(pos, serverError = '', ctx = null) {
   const step = ctx ? ctx.step : SCRIPT[pos];
@@ -246,23 +257,26 @@ function surveyPage(pos, serverError = '', ctx = null) {
   let nextLabel = 'Next';
   let nextDisabled = false;
 
-  const header = step.survey && !ctx ? `<div>Survey #${step.survey} of ${SURVEY_COUNT}</div>` : '';
+  // Same ids and structure as the real SurveyProcessor.aspx (recorded 2026-12-17).
+  const header = step.survey && !ctx ? `<table><tr><td><span id="lblSurveyNo">Survey #${step.survey} of ${SURVEY_COUNT}</span></td></tr></table>` : '';
+  const help = (html) => `<div id="helpDiv" class="helpDiv"><span id="lblSurveyHelp" class="primaryFont">${html}</span></div>`;
+  const question = (t) => `<div class="questionTextAlign"><span id="lblQuestion" class="lblQuestion">${t}</span></div>`;
+  const answer = (n, label, extra = '') =>
+    `<table border="0"><tr><td onclick="ClickQuestAnswer(&#39;imgAns${n}&#39;);${extra}return false;" style="position:relative;"><img id="imgAns${n}" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" border="0" /><span class="anstext">${label}</span></td></tr></table>`;
   const qHead = ctx
-    ? `<div>${step.text}</div>`
+    ? question(step.text)
     : step.survey && step.kind !== 'end'
-      ? `<div>Question ${questionNo(pos)}</div><div>${step.text}</div>`
+      ? `${help(`Question ${questionNo(pos)}`)}${question(step.text)}`
       : '';
 
   if (step.kind === 'start') {
-    content = `<div>Welcome to the CareConsole® Web portal.</div>`;
+    content = `${help('Welcome to the CareConsole® Web portal. This session contain questions that pertain to your health and well-being.')}${question('Thank you for taking your measurements, please press Next to answer a few questions?')}`;
     nextLabel = 'Begin Session';
   } else if (step.kind === 'info') {
     content = qHead;
   } else if (step.kind === 'choice') {
     nextDisabled = true;
-    content = `${qHead}<table>
-      <tr><td onclick="ClickQuestAnswer('imgAns1');enableNext();return false;">Yes</td></tr>
-      <tr><td onclick="ClickQuestAnswer('imgAns2');enableNext();return false;">No</td></tr></table>`;
+    content = `${qHead}<div id="divAnswers">${answer(1, 'Yes', 'enableNext();')}${answer(2, 'No', 'enableNext();')}</div>`;
   } else if (step.kind === 'entry') {
     nextDisabled = true;
     const boxes = step.inputs
@@ -275,9 +289,7 @@ function surveyPage(pos, serverError = '', ctx = null) {
       : '';
     if (step.multi) {
       const meal = step.meal
-        ? `<div>Indicate if your reading was before or after meal.</div><table>
-           <tr><td onclick="ClickQuestAnswer('imgAns0');return false;">Before Meal</td></tr>
-           <tr><td onclick="ClickQuestAnswer('imgAns1');return false;">After Meal</td></tr></table>`
+        ? `<div>Indicate if your reading was before or after meal.</div>${answer(0, 'Before Meal')}${answer(1, 'After Meal')}`
         : '';
       content = `${qHead}<div>Reading Date <input type="text" name="ReadingDate" id="ReadingDate_I" readonly></div>
         ${boxes}${compare}${meal}<span class="addvalsbtn" onclick="AppendValuesToTable()">+ Add</span>
@@ -289,23 +301,27 @@ function surveyPage(pos, serverError = '', ctx = null) {
       extraScript = SINGLE_JS;
     }
   } else if (step.kind === 'end') {
-    content = `<div>Thank you for completing this health assessment.</div><div>Please click the OK button to Log Off.</div>
-      <form method="post" action="./SurveyProcessor.aspx?UserSeansCode=1"><input type="submit" name="btnOk" value="Ok"></form>`;
-    return page(`<a href="#">Log Out</a>${header}${content}${hidden('hfIsLastPage', '1')}`);
+    // The real end page keeps the form; "Ok" is btnNext and hfIsLastPage is 1.
+    content = help('<br />Thank you for completing this health assessment.<br />Please click the OK button to Log Off.');
+    nextLabel = 'Ok';
   }
 
   if (ctx) nextLabel = 'Submit';
+  const token = issueToken(ctx ? `extra${ctx.groupId}` : `pos${pos}`);
   const body = `<form method="post" action="${ctx ? ctx.action : './SurveyProcessor.aspx?UserSeansCode=1'}" id="form1">
     ${hidden('__EVENTTARGET')}${hidden('__EVENTARGUMENT')}${hidden('__VIEWSTATE', ctx ? 'extra' : 'pos' + pos)}${hidden('__EVENTVALIDATION', 'ev')}
     ${ctx ? hidden('hfDataGroupId', ctx.groupId) : ''}
-    <a href="#">Log Out</a>${header}
+    <input type="image" name="imgLogout" id="imgLogout" class="imgLogout" alt="Log Out" /><a href="#">Log Out</a>${header}
     ${content}
-    ${[0, 1, 2, 3, 4].map((i) => hidden('hftabMultiSelf_' + i)).join('')}
-    ${hidden('hfAnswerValue', '-1')}${hidden('hfTurnValidation', '1')}${hidden('hfMasterPageToken', 'tok' + pos)}
-    ${hidden('hfOpenDate', OPEN_DATE)}${hidden('hfIsLastPage', '0')}${hidden('hfDataSendTime')}
-    <div class="srv-err" style="color:red">${serverError}</div>
-    ${ctx ? '<input type="submit" name="btnPrevious" id="btnPrevious" value="Previous">' : pos > 0 && step.kind !== 'start' ? '<input type="submit" name="btnPrev" value="Previous">' : ''}
-    <input type="submit" name="btnNext" id="btnNext" value="${nextLabel}" ${nextDisabled ? 'disabled' : ''}>
+    <div id="errorPanel" class="errorContainer">
+      <div id="emsgChkRange9" class="error_message" style="display:none;">Your {0} input is out of range. Valid range is {1}. Please re-enter the data.</div>
+      <span id="lblError" class="error_message">${serverError}</span></div>
+    <div class="errorContainer"><span id="lblErrorAddReading" class="error_message">Please select Add button to finish entering additional reading.</span></div>
+    ${step.kind === 'start' || step.kind === 'end' || step.multi ? [0, 1, 2, 3, 4].map((i) => hidden('hftabMultiSelf_' + i)).join('') : ''}
+    ${hidden('hfAnswerValue', '-1')}${hidden('hfTurnValidation', step.kind === 'start' || step.kind === 'end' ? '0' : '1')}
+    ${ctx || (pos > 0 && step.kind !== 'start' && step.kind !== 'end') ? '<input type="submit" name="btnPrevious" id="btnPrevious" value="Previous">' : ''}
+    <input type="submit" name="btnNext" id="btnNext" value="${nextLabel}" ${nextDisabled ? 'disabled="disabled"' : ''}>
+    ${hidden('hfMasterPageToken', token)}${hidden('hfOpenDate', OPEN_DATE)}${hidden('hfIsLastPage', step.kind === 'end' ? '1' : '0')}${hidden('hfDataSendTime')}
     <div>Please note that your Care Coordinator may reach out to you based upon your responses.</div>
   </form>`;
   return page(body, `<script>${COMMON_JS}${extraScript}</script>`);
@@ -427,14 +443,21 @@ export function startMock(port = 4455) {
     if (/^\/login\.aspx$/i.test(url.pathname)) {
       if (req.method === 'POST') {
         const b = await parseBody(req);
-        if (!b.txtUserName || !b.txtPassword) return send(loginPage('Enter username and password'));
-        if (b.txtPassword === 'wrong-password') return send(loginPage('Invalid username or password'));
+        if (b.Button1 !== 'LOGIN') return send(loginPage('Unexpected login form'));
+        if (!b.txtUID || !b.tbProl) return send(loginPage('Enter username and password'));
+        if (b.tbProl === 'wrong-password') return send(loginPage('Invalid username or password'));
         const sid = Math.random().toString(36).slice(2);
-        if (b.txtUserName === 'history') seedHistory(b.txtUserName);
-        sessions.set(sid, { pos: 0, user: b.txtUserName });
-        return send('', 302, { location: '/SurveyProcessor.aspx?UserSeansCode=1', 'set-cookie': `mocksid=${sid}; Path=/` });
+        if (b.txtUID === 'history') seedHistory(b.txtUID);
+        sessions.set(sid, { pos: 0, user: b.txtUID });
+        return send('', 302, { location: '/SurveyProcessor.aspx?UserSeansCode=1', 'set-cookie': `mocksid=${sid}; Path=/; HttpOnly` });
       }
       return send(loginPage());
+    }
+
+    // Real site: "Ok" on the last page and the timeout script both go to logOff.aspx, which ends the session.
+    if (/^\/logOff\.aspx$/i.test(url.pathname)) {
+      sessions.delete(cookieOf(req));
+      return send('', 302, { location: '/login.aspx', 'set-cookie': 'mocksid=; Path=/; Max-Age=0' });
     }
 
     if (/^\/SurveyProcessor\.aspx$/i.test(url.pathname)) {
@@ -457,15 +480,16 @@ export function startMock(port = 4455) {
       if (req.method === 'POST') {
         const b = await parseBody(req);
         const step = SCRIPT[sess.pos];
-        if (b.btnOk) {
-          sessions.delete(cookieOf(req));
-          return send('', 302, { location: '/login.aspx' });
-        }
-        if (b.btnPrev) {
+        if (b['imgLogout.x'] !== undefined) return send('', 302, { location: '/logOff.aspx' });
+        if (step.kind === 'end' && b.btnNext === 'Ok') return send('', 302, { location: '/logOff.aspx' });
+        if (b.btnPrevious !== undefined) {
           sess.pos = Math.max(0, sess.pos - 1);
           return send(surveyPage(sess.pos));
         }
-        if (b.__VIEWSTATE !== 'pos' + sess.pos) return send(surveyPage(sess.pos, 'Stale page state'));
+        if (b.__VIEWSTATE !== 'pos' + sess.pos || !String(b.hfMasterPageToken ?? '').startsWith(`pos${sess.pos}-`)) {
+          return send(surveyPage(sess.pos, 'Stale page state'));
+        }
+        if (b.btnNext === undefined) return send(surveyPage(sess.pos, 'No button was pressed'));
         const err = validate(step, b);
         submissions.push({ pos: sess.pos, kind: step.kind, vital: step.vital, gateFor: step.gateFor, id: step.id, text: step.text, accepted: !err, error: err, form: b });
         if (err) return send(surveyPage(sess.pos, err)); // same page again
@@ -496,6 +520,7 @@ export function startMock(port = 4455) {
       const tile = TILES.find((t) => String(t.id) === b.hfDataGroupId);
       if (!tile) return send(vitalGridPage());
       const step = SCRIPT.find((s) => s.kind === 'entry' && s.vital === tile.vital);
+      if (b.btnNext !== 'Submit' || !String(b.hfMasterPageToken ?? '').startsWith(`extra${tile.id}-`)) return send(extraEntryPage(tile, 'Stale page state'));
       const err = validate(step, b);
       submissions.push({ kind: 'extra', vital: tile.vital, accepted: !err, error: err, form: b });
       if (!err) recordReadings(sess.user, tile.vital, b);

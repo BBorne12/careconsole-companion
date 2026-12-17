@@ -1,5 +1,10 @@
 # careconsole-runner (prototype)
 
+> **`src/client.js` is what the companion web app uses** (since 2026-12-17): a no-browser CareConsole client
+> that sends the same form posts CareConsole's pages send, using `fetch` only (runs in Node 20+, Deno or an
+> edge function). Tests: `node test/client-against-mock.js`. The browser-based command-line runner below is
+> the earlier tool, kept for reference and still tested.
+
 Completes a CareConsole Web patient session (`SurveyProcessor.aspx`) from an answers file. It drives
 the **same pages and controls a patient uses**, so the readings land in CareConsole exactly as if the
 patient had typed them. This is the submission engine a companion site would call after collecting

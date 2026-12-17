@@ -114,8 +114,45 @@ These handle session and lock management only. No data endpoints.
 Survey 1: Q2 No, Q17 No, Q18 No.
 Survey 2: BP 120/80 pulse 70; glucose 110 before meal; weight 180; SpO2 98 pulse 70; temp 98.6; steps 5000; FEV1 3.2 / FEV6 4.0; pain 1. All dated 12/16/2026 ~12:24–12:25 PM.
 
+## Recorded 2026-12-17: exactly what a browser sends (basis of the no-browser client)
+A full daily check-in on the test patient was recorded in Edge (every form post and page), then Take Another
+Vital with the new client. Findings:
+- **Login** (`Form2`): every field on the page is posted, including the hidden change-password/reminder
+  boxes (empty), plus `Button1=LOGIN`. Success = 302 to `SurveyProcessor.aspx?UserSeansCode=1`, setting
+  `.ASPXAUTH`; `ASP.NET_SessionId` and `TS…` (F5) cookies come with the first GET. A visible
+  `tblRowChangePwd` row means CareConsole wants a new password.
+- **Page text**: `lblSurveyHelp` holds "Question N" (or the welcome / thank-you text), `lblQuestion` the
+  question; "Survey #N of M" is in the header. Options are `td[onclick="ClickQuestAnswer('imgAnsN')"]`
+  with `span.anstext`; N goes into `hfAnswerValue` (Yes=1, No=2; Before Meal=0, After Meal=1).
+- **Fields filled by the page's script**, everything else comes from the HTML:
+  `hfAnswerValue`, `hftabMultiSelf_N` (rows), `hfDataSendTime` (client time, ISO UTC, e.g.
+  `2026-12-17T12:59:25.840Z`), and on dated pages the DevExpress fields `ReadingDate$State`,
+  `ReadingDate:DDDState`, `ReadingDate:DDD:C`, `DXScript`, `DXCss` (their values include a literal `&quot;`).
+- **`hfMasterPageToken`** is stamped by the server into each page (`2026.12.17-07:59:17.440`), not computed.
+  `hfTurnValidation` is 0 on the welcome and last pages, 1 elsewhere. Information pages have no
+  `hftabMultiSelf_N` fields at all; a browser posts only what's on the page.
+- **Rows** seen: `12/17/2026 07:59AM|123/67/45`, `12/17/2026 08:00AM|88/After Meal`, `12/17/2026 08:00AM|174`.
+  The visible boxes are posted empty and `hfAnswerValue=-1` (the Add button clears them).
+- **Last page**: `hfIsLastPage=1`, `btnNext=Ok` → 302 `logOff.aspx` → 302 `login.aspx`. Signing out is
+  a GET of `logOff.aspx` (what the timeout script does).
+- **Take Another Vital**: tiles post `img_N.x`/`img_N.y`; entry pages carry `hfDataGroupId` and
+  `btnNext=Submit`; Submit returns the grid (200). **SpO2 is a single-reading page there too** (no date
+  picker or rows, though the page's shared script contains the "+ Add" markup): only the date picker plus
+  `hftabMultiSelf_0` marks a dated page. Treating SpO2 as dated made CareConsole answer with its
+  "technical difficulty" page (nothing was saved); fixed, then SpO2 saved fine.
+
+## Test data submitted on 2026-12-17 (test patient)
+Daily session in Edge (recorded): Survey 1 Q2 No, Q17 No, Q18 No; BP 123/67 pulse 45; glucose 88 after meal;
+weight 174; SpO2 98 pulse 58; temp 98; steps 18000; FEV1 1 / FEV6 2; pain 0 (07:59–08:01 AM).
+Through the no-browser client (Take Another Vital): weight 176 (8:26 AM), SpO2 98 pulse 45 (8:30 AM).
+- CareConsole runs Dynatrace (`/rb_…` beacons) and an F5 firewall; plain requests with a browser
+  User-Agent were accepted.
+
 ## Implications for a companion site
-- Approach: a server-side headless browser (Playwright) that logs in as the patient, walks the session, and answers each page from the companion site's data, matching on the question text and input names. A raw HTTP replayer is possible but has to parse and carry ViewState, EventValidation and the per-page tokens on every step.
+- Approach (since 2026-12-17): plain web requests (`careconsole-runner/src/client.js`): keep the cookies and the
+  last page, post every field on the page like a browser, fill in the script-only fields above, follow
+  redirects. Light enough for free hosting, and the session (cookies + current page) can be saved and restored
+  between requests. Before that, a server-side headless browser (Playwright) was used to discover all of this.
 - The companion site collects answers first (its own UI and features), then runs the whole session in one go to beat the ~13-minute idle timeout.
 - Data is attributed to the logged-in patient, exactly as if they had used the site. That needs per-patient credentials or a delegated login; storing patient passwords in the companion site is a security and policy question to settle before building.
 - It's brittle: any change to questions or the UI breaks it. The planned direct API is the long-term path.

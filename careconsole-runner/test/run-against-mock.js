@@ -39,9 +39,9 @@ let userSeq = 0;
 async function signedInPage(user = `patient${++userSeq}`) {
   const page = await browser.newPage();
   await page.goto(`${base}/login.aspx`);
-  await page.fill('input[type=text]', user);
-  await page.fill('input[type=password]', 'not-a-real-password');
-  await page.click('input[type=submit][value="Log In"]');
+  await page.fill('#txtUID', user);
+  await page.fill('#tbProl', 'not-a-real-password');
+  await page.click('#Button1');
   await page.waitForURL(/SurveyProcessor\.aspx/);
   return page;
 }
