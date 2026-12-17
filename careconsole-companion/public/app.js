@@ -1,9 +1,12 @@
 // Sign in, then one screen per CareConsole step. Plain DOM, no framework.
 // The server describes each screen from the live CareConsole page; this file only draws it and sends
-// the answer back. Nothing is saved in the browser.
+// the answer back. The only thing kept in the browser is this tab's session token (sessionStorage, gone when
+// the tab closes); it lets the server open this patient's CareConsole session and nothing else.
 
-import { mountChart, hasTrend } from '/chart.js';
+import { mountChart, hasTrend } from './chart.js';
 
+const API = (window.CC_CONFIG?.apiBase || 'api').replace(/\/+$/, '');
+const TOKEN_KEY = 'ccc_token';
 const app = document.getElementById('app');
 const signOutBtn = document.getElementById('signout');
 let current = null; // current screen
@@ -62,49 +65,25 @@ function radioGroup(name, legend, options, value, onChange, cls = '') {
   );
 }
 
+const token = {
+  get: () => sessionStorage.getItem(TOKEN_KEY),
+  set: (t) => sessionStorage.setItem(TOKEN_KEY, t),
+  clear: () => sessionStorage.removeItem(TOKEN_KEY),
+};
+
 async function api(method, path, body) {
-  const res = await fetch(path, {
-    method,
-    headers: body ? { 'content-type': 'application/json' } : {},
-    body: body ? JSON.stringify(body) : undefined,
-  });
+  const headers = body ? { 'content-type': 'application/json' } : {};
+  const t = token.get();
+  if (t) headers.authorization = `Bearer ${t}`;
+  const res = await fetch(API + path, { method, headers, body: body ? JSON.stringify(body) : undefined });
   const data = await res.json().catch(() => ({ problems: ['Something went wrong.'] }));
+  if (data.token) token.set(data.token);
+  if (data.signedOut) token.clear();
   return { status: res.status, ...data };
 }
 
 function setSignedIn(on) {
   signOutBtn.hidden = !on;
-}
-
-// ---------------------------------------------------------------- access code (hosted test site only)
-
-function renderAccessCode(problems = []) {
-  setSignedIn(false);
-  const form = h(
-    'form',
-    {
-      onsubmit: async (e) => {
-        e.preventDefault();
-        const f = e.target;
-        const btn = f.querySelector('button[type=submit]');
-        btn.disabled = true;
-        btn.textContent = 'Checking…';
-        const r = await api('POST', '/api/access', { code: f.code.value })
-          .catch(() => ({ status: 0, problems: ['Couldn’t reach this site. Check your connection.'] }));
-        if (r.status === 200) renderSignIn();
-        else renderAccessCode(r.problems);
-      },
-    },
-    problemBox(problems),
-    h('section', { class: 'card' },
-      h('h2', {}, 'Access code'),
-      h('p', { class: 'muted' }, 'This is a test site. Enter the access code you were given. (This is not your CareConsole password.)'),
-      h('div', { class: 'field' }, h('label', { for: 'code' }, 'Access code'),
-        h('input', { id: 'code', name: 'code', autocomplete: 'off', required: true })),
-      h('div', { class: 'actions' }, h('button', { type: 'submit', class: 'primary' }, 'Continue'))),
-  );
-  show(form);
-  form.code.focus();
 }
 
 // ---------------------------------------------------------------- sign in
@@ -120,11 +99,10 @@ function renderSignIn(problems = [], intro = null) {
         const btn = f.querySelector('button[type=submit]');
         btn.disabled = true;
         btn.textContent = 'Signing in…';
-        const r = await api('POST', '/api/signin', { username: f.username.value, password: f.password.value })
+        const r = await api('POST', '/signin', { username: f.username.value, password: f.password.value })
           .catch(() => ({ status: 0, problems: ['Couldn’t reach this site. Check your connection.'] }));
         f.password.value = '';
         if (r.status === 200) renderScreen(r.screen);
-        else if (r.accessCode === 'needed') renderAccessCode(r.problems);
         else renderSignIn(r.problems);
       },
     },
@@ -151,7 +129,7 @@ async function send(body, button, busyLabel = 'Saving…') {
   app.querySelectorAll('button').forEach((b) => (b.disabled = true));
   app.classList.add('loading');
   if (button) button.textContent = busyLabel;
-  const r = await api('POST', '/api/act', { screenId: current.id, ...body })
+  const r = await api('POST', '/act', { screenId: current.id, ...body })
     .catch(() => ({ status: 0, problems: ['Couldn’t reach this site. Check your connection.'] }));
   busy = false;
   app.classList.remove('loading');
@@ -380,22 +358,21 @@ function entryForm(s, previous) {
 // ---------------------------------------------------------------- sign out + start
 
 async function signOut() {
-  await api('POST', '/api/signout', {}).catch(() => {});
+  await api('POST', '/signout', {}).catch(() => {});
+  token.clear();
   renderSignIn([], 'You’re signed out.');
 }
 signOutBtn.addEventListener('click', signOut);
 
 (async () => {
-  const config = await (await fetch('/api/config')).json();
+  const config = await (await fetch(API + '/config')).json();
   const t = document.getElementById('target');
   t.hidden = false;
   t.textContent = config.target.kind === 'mock' ? 'TEST MODE · mock CareConsole' : `CareConsole: ${config.target.host}`;
   t.classList.toggle('mock', config.target.kind === 'mock');
 
-  if (config.accessCode === 'needed') return renderAccessCode();
-
   // Already signed in (e.g. after a page reload)? Pick up where CareConsole is.
-  const r = await api('GET', '/api/screen');
+  const r = await api('GET', '/screen');
   if (r.status === 200) renderScreen(r.screen);
   else renderSignIn();
 })();

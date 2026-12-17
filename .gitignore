@@ -7,3 +7,7 @@ answers*.json
 .env.*
 # Local app settings (machine-specific paths)
 .claude/
+# Supabase: generated function copy (npm run build:function) and CLI scratch files
+supabase/functions/careconsole/lib/
+supabase/.temp/
+supabase/.branches/

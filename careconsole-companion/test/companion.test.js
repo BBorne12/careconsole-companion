@@ -18,16 +18,9 @@ const HOUR_AGO = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
 const SITE_TIME = `${pad(d.getMonth() + 1)}/${pad(d.getDate())}/${d.getFullYear()} ${pad(d.getHours() % 12 || 12)}:${pad(d.getMinutes())}${d.getHours() >= 12 ? 'PM' : 'AM'}`;
 const BP = { takenAt: HOUR_AGO, systolic: 121, diastolic: 79, pulse: 68 };
 
-/** A browser stand-in: keeps the session cookie, sends Origin like a real page would. */
+/** A browser stand-in: keeps the session token like app.js does, sends Origin like a real page would. */
 class Client {
-  jar = new Map(); // cookie name -> "name=value"
-  get cookie() {
-    return this.jar.size ? [...this.jar.values()].join('; ') : null;
-  }
-  set cookie(pair) {
-    this.jar.set(pair.split('=')[0], pair);
-  }
-
+  token = null;
   constructor(base = app.url, origin = base) {
     this.base = base;
     this.origin = origin;
@@ -36,17 +29,13 @@ class Client {
   async req(method, path, body, origin = this.origin) {
     const headers = { origin };
     if (body) headers['content-type'] = 'application/json';
-    if (this.cookie) headers.cookie = this.cookie;
+    if (this.token) headers.authorization = `Bearer ${this.token}`;
     const res = await fetch(this.base + path, { method, headers, body: body ? JSON.stringify(body) : undefined });
-    for (const c of res.headers.getSetCookie()) {
-      const [pair] = c.split(';');
-      const name = pair.split('=')[0];
-      if (/Max-Age=0/i.test(c)) this.jar.delete(name);
-      else this.jar.set(name, pair);
-    }
     const data = await res.json();
+    if (data.token) this.token = data.token;
+    if (data.signedOut) this.token = null;
     if (data.screen) this.screen = data.screen;
-    return { status: res.status, ...data };
+    return { status: res.status, headers: res.headers, ...data };
   }
   signIn(username, password = 'x') {
     return this.req('POST', '/api/signin', { username, password });
@@ -116,7 +105,7 @@ await test('wrong password: refused, no session', async () => {
   const r = await c.signIn('w1', 'wrong-password');
   assert.equal(r.status, 401);
   assert.match(r.problems[0], /didn't accept/);
-  assert.equal(c.cookie, null);
+  assert.equal(c.token, null);
 });
 
 await test("sign in, then walk today's session screen by screen", async () => {
@@ -124,7 +113,7 @@ await test("sign in, then walk today's session screen by screen", async () => {
   const c = new Client();
   const r = await c.signIn('s1');
   assert.equal(r.status, 200);
-  assert.match(c.cookie, /^ccc_sid=/);
+  assert.match(c.token, /^[\w-]{43}$/);
   assert.equal(r.screen.kind, 'start');
 
   const seen = await walk(c);
@@ -133,7 +122,8 @@ await test("sign in, then walk today's session screen by screen", async () => {
   const bp = submissions.find((s) => s.form?.hftabMultiSelf_0?.includes('121/79/68'));
   assert.equal(bp.form.hftabMultiSelf_0, `${SITE_TIME}|121/79/68`);
   // Finishing signs out of CareConsole and ends the companion session.
-  assert.equal(c.cookie, null);
+  assert.equal((await c.req('GET', '/api/screen')).status, 401);
+  assert.equal(c.token, null);
 });
 
 await test('questions come from the page: text and options are passed through', async () => {
@@ -383,41 +373,90 @@ await test('trend charts: drawn from four weeks of readings, keyboard readout, t
 });
 
 
-await test('hosted settings: access code gate, fixed public origin, secure cookies, health check', async () => {
-  const PUBLIC = 'https://companion.example.test';
-  const hosted = await startCompanion({ baseUrl, target: { kind: 'mock', host: 'mock' }, port: 0, publicUrl: PUBLIC, accessCode: 'let-me-in' });
+await test('sessions are kept sealed: nothing readable in the store, and another token opens nothing', async () => {
+  const { idFor, unseal, newToken } = await import('../src/vault.js');
+  const c = new Client();
+  await c.signIn('sealed-user');
+  const id = await idFor(c.token);
+  const row = await app.store.get(id, new Date().toISOString());
+  assert.ok(row && row.data.length > 100);
+  assert.doesNotMatch(row.data, /ASP\.NET|SessionId|aspx|sealed-user|<html/i);
+  const state = await unseal(c.token, id, row.data);
+  assert.ok(state.cookies.length && /SurveyProcessor/.test(state.url));
+  await assert.rejects(unseal(newToken(), id, row.data));
+  assert.equal((await new Client().req('GET', '/api/screen')).status, 401);
+  await c.req('POST', '/api/signout', {});
+  assert.equal(await app.store.get(id, new Date().toISOString()), null);
+});
+
+await test('one step at a time per session: a double submit posts to CareConsole once', async () => {
+  const c = new Client();
+  await c.signIn('double-click');
+  submissions.length = 0;
+  const [a, b] = await Promise.all([c.act({ action: 'next' }), c.act({ action: 'next' })]);
+  assert.deepEqual([a.status, b.status].sort(), [200, 409]);
+  assert.equal(submissions.length, 1);
+  await c.req('POST', '/api/signout', {});
+});
+
+await test('hosted layout: the page on another site (like GitHub Pages) uses the API across sites', async () => {
+  const http = await import('node:http');
+  const { readFileSync } = await import('node:fs');
+  // A plain static host for public/, like GitHub Pages, with config.js pointing at the API.
+  const statics = http.createServer((req, res) => {
+    const file = req.url === '/' ? 'index.html' : req.url.slice(1).split('?')[0];
+    if (file === 'config.js') {
+      res.writeHead(200, { 'content-type': 'text/javascript' });
+      return res.end(`window.CC_CONFIG = { apiBase: '${api.url}/api' };`);
+    }
+    try {
+      let body = readFileSync(new URL(`../public/${file}`, import.meta.url));
+      // The real page allows https://*.supabase.co; here the API is on another localhost port.
+      if (file === 'index.html') body = String(body).replace('https://*.supabase.co', apiOrigin);
+      res.writeHead(200, { 'content-type': file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : 'text/html' });
+      res.end(body);
+    } catch {
+      res.writeHead(404).end();
+    }
+  });
+  await new Promise((r) => statics.listen(0, '127.0.0.1', r));
+  const pagesOrigin = `http://127.0.0.1:${statics.address().port}`;
+  const api = await startCompanion({ baseUrl, target: { kind: 'mock', host: 'mock' }, port: 0, allowedOrigins: [pagesOrigin] });
+  const apiOrigin = new URL(api.url).origin;
+  const browser = await chromium.launch({ channel });
   try {
-    const c = new Client(hosted.url, PUBLIC);
-    assert.equal((await c.req('GET', '/healthz')).ok, true);
-    assert.equal((await c.req('GET', '/api/config')).accessCode, 'needed');
-    // Nothing behind the gate without the code, and the CareConsole sign-in is never attempted.
-    const before = submissions.length;
-    const blocked = await c.signIn('gate-user');
-    assert.equal(blocked.status, 403);
-    assert.equal(blocked.accessCode, 'needed');
-    assert.equal((await c.req('POST', '/api/access', { code: 'nope' })).status, 401);
-    assert.equal(c.cookie, null);
-    // The real host name is the only allowed origin once PUBLIC_URL is set.
-    assert.equal((await c.req('POST', '/api/access', { code: 'let-me-in' }, hosted.url)).status, 403);
-    const ok = await fetch(hosted.url + '/api/access', {
-      method: 'POST', headers: { origin: PUBLIC, 'content-type': 'application/json' }, body: JSON.stringify({ code: 'let-me-in' }),
-    });
-    assert.equal(ok.status, 200);
-    const setCookie = ok.headers.getSetCookie()[0];
-    assert.match(setCookie, /^ccc_access=[\w-]+; Max-Age=43200; HttpOnly; SameSite=Strict; Path=\/; Secure$/);
-    assert.ok(!setCookie.includes('let-me-in'));
-    c.cookie = setCookie.split(';')[0];
-    assert.equal((await c.req('GET', '/api/config')).accessCode, 'ok');
-    const r = await c.signIn('gate-user');
-    assert.equal(r.status, 200);
-    assert.equal(submissions.length, before);
-    await c.req('POST', '/api/signout', {});
-    // Ten wrong codes from one address: locked out for a while, even with the right code.
-    const d2 = new Client(hosted.url, PUBLIC);
-    for (let i = 0; i < 10; i++) await d2.req('POST', '/api/access', { code: `wrong-${i}` });
-    assert.equal((await d2.req('POST', '/api/access', { code: 'let-me-in' })).status, 429);
+    // CORS: the Pages site may call the API; other sites may not.
+    const pre = await fetch(`${api.url}/api/signin`, { method: 'OPTIONS', headers: { origin: pagesOrigin, 'access-control-request-method': 'POST' } });
+    assert.equal(pre.status, 204);
+    assert.equal(pre.headers.get('access-control-allow-origin'), pagesOrigin);
+    assert.match(pre.headers.get('access-control-allow-headers'), /authorization/);
+    assert.equal((await fetch(`${api.url}/api/signin`, { method: 'OPTIONS', headers: { origin: 'https://evil.example' } })).status, 403);
+    assert.equal((await new Client(api.url, 'https://evil.example').signIn('x')).status, 403);
+    assert.equal((await new Client(api.url, pagesOrigin).req('GET', '/healthz')).ok, true);
+
+    const page = await browser.newPage();
+    const cspErrors = [];
+    // (A 401 for the "already signed in?" check before sign-in is expected; only policy/CORS errors count.)
+    page.on('console', (m) => m.type() === 'error' && /Content Security Policy|CORS|blocked/i.test(m.text()) && cspErrors.push(m.text()));
+    await page.goto(pagesOrigin + '/');
+    await page.getByLabel('Username').fill('history');
+    await page.getByLabel('Password').fill('x');
+    await page.getByRole('button', { name: 'Sign in' }).click();
+    await page.getByRole('button', { name: 'Review my readings' }).click();
+    await page.getByRole('heading', { name: 'Your readings' }).waitFor();
+    // A reload keeps the session (token in this tab only) and picks up where CareConsole is.
+    await page.reload();
+    await page.getByRole('heading', { name: 'Your readings' }).waitFor();
+    assert.ok(await page.evaluate(() => /^[\w-]{43}$/.test(sessionStorage.getItem('ccc_token'))));
+    await page.getByRole('button', { name: 'Sign out' }).click();
+    await page.getByText('You’re signed out.').waitFor();
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('ccc_token')), null);
+    assert.equal(api.store.size, 0);
+    assert.deepEqual(cspErrors, []);
   } finally {
-    await hosted.close();
+    await browser.close();
+    await api.close();
+    statics.close();
   }
 });
 await app.close();

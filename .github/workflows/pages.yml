@@ -1,0 +1,40 @@
+name: Publish web app
+
+# Publishes careconsole-companion/public to GitHub Pages, pointed at the Supabase function.
+# Set the repository variable CARECONSOLE_API_URL to use a different function address.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the site
+        env:
+          API_URL: ${{ vars.CARECONSOLE_API_URL || 'https://wfyjuogsigboldoeuwem.supabase.co/functions/v1/careconsole' }}
+        run: |
+          mkdir site
+          cp -r careconsole-companion/public/. site/
+          printf "window.CC_CONFIG = { apiBase: '%s' };\n" "$API_URL" > site/config.js
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deployment
+        uses: actions/deploy-pages@v4

@@ -2,7 +2,6 @@
 // the patient's answer on that page by submitting CareConsole's own form (no browser). Nothing about the
 // day's content is hard-coded: questions, options, which vitals and their ranges all come from the page.
 
-import { createHash } from 'node:crypto';
 import { CareConsoleError, multiReadingFields } from 'careconsole-runner/src/client.js';
 import { VITALS, vitalForInputs } from 'careconsole-runner/src/vitals.js';
 import { vitalForm, checkReadings, cleanReadings, TITLES } from './fields.js';
@@ -14,6 +13,19 @@ export class StepProblem extends Error {
     super(problems.join(' '));
     this.problems = problems;
   }
+}
+
+// Short id for one rendering of a page: two 32-bit FNV-style passes (not for security; plain JS so it runs
+// in Node and in a Supabase function alike).
+function pageId(str) {
+  let a = 0x811c9dc5;
+  let b = (0x01000193 ^ str.length) >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    a = Math.imul(a ^ c, 0x01000193) >>> 0;
+    b = Math.imul(b ^ c, 0x5bd1e995) >>> 0;
+  }
+  return a.toString(16).padStart(8, '0') + b.toString(16).padStart(8, '0');
 }
 
 /** Read the current CareConsole page. Returns { screen, p } (p = parsed page, server-side only). */
@@ -75,10 +87,7 @@ export function readScreen(cc) {
   if (s.kind === 'unknown') s.text = p.mainText;
 
   // Identifies this exact rendering of the page (CareConsole stamps each one), so an answer can't land on a different page.
-  s.id = createHash('sha256')
-    .update(JSON.stringify([p.url, s.kind, p.pageToken, s.text, s.days, p.entryInputs.map((i) => i.name), s.tiles?.map((t) => t.id)]))
-    .digest('hex')
-    .slice(0, 20);
+  s.id = pageId(JSON.stringify([p.url, s.kind, p.pageToken, s.text, s.days, p.entryInputs.map((i) => i.name), s.tiles?.map((t) => t.id)]));
   return { screen: s, p };
 }
 

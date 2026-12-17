@@ -1,36 +1,33 @@
-// CareConsole companion site (prototype).
+// CareConsole companion site (prototype), served from this computer.
 //
 //   npm run dev                                          # against a local mock CareConsole (safe default)
 //   node src/server.js --base-url https://www.cc.1vision.va.gov    # against a real site
 //
 // The patient signs in first (with their CareConsole account). Each CareConsole page they'd see today
 // is then shown here as one screen, built from the live page (so it follows whatever their plan has
-// that day), and each answer is entered on CareConsole's own page, so it lands exactly as if typed
-// there (the server submits CareConsole's own forms; no browser). Nothing is stored on disk: no accounts,
-// no readings, no passwords.
+// that day), and each answer is submitted through CareConsole's own form, so it lands exactly as if typed
+// there. The API itself is src/api.js, the same code the hosted copy runs as a Supabase Edge Function;
+// this file only serves the page files and passes /api/* requests to it. Sessions are kept in memory.
 
 import http from 'node:http';
-import { readFileSync } from 'node:fs';
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { CareConsoleError, SignInError } from 'careconsole-runner/src/client.js';
-import { createSessions } from './sessions.js';
-import { readScreen, act, pageErrors, StepProblem } from './screens.js';
+import { createApi, memoryStore } from './api.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const PUBLIC = {
   '/': ['index.html', 'text/html; charset=utf-8'],
+  '/index.html': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/chart.js': ['chart.js', 'text/javascript; charset=utf-8'],
+  '/config.js': ['config.js', 'text/javascript; charset=utf-8'],
   '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
 };
-const MAX_BODY = 32 * 1024;
-const COOKIE = 'ccc_sid';
-const ACCESS_COOKIE = 'ccc_access';
 
-const SECURITY_HEADERS = {
+const PAGE_HEADERS = {
   'content-security-policy':
     "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; " +
     "frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
@@ -39,230 +36,75 @@ const SECURITY_HEADERS = {
   'cache-control': 'no-store',
 };
 
-class HttpError extends Error {
-  constructor(status, message) {
-    super(message);
-    this.status = status;
-  }
-}
-
-function readJson(req) {
-  return new Promise((resolve, reject) => {
-    if (!/^application\/json\b/i.test(req.headers['content-type'] || '')) return reject(new HttpError(415, 'Send JSON.'));
-    let size = 0;
-    const chunks = [];
-    req.on('data', (c) => {
-      size += c.length;
-      if (size > MAX_BODY) {
-        reject(new HttpError(413, 'Request too large.'));
-        req.destroy();
-      } else chunks.push(c);
-    });
-    req.on('end', () => {
-      try {
-        resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {});
-      } catch {
-        reject(new HttpError(400, 'Bad JSON.'));
-      }
-    });
-    req.on('error', reject);
-  });
-}
-
 const stamp = () => new Date().toISOString();
 // Server log lines carry no patient data: just what kind of step happened.
 const note = (what) => console.log(`${stamp()} ${what}`);
+
+// Mapping aid (--capture <dir>, never on by default): writes each exchange with CareConsole to <dir>.
+// Sign-in values are never written; the big WebForms state fields are reduced to their length.
+// The files hold patient data from the pages: keep them private and delete them after use.
+function captureTo(dir) {
+  mkdirSync(dir, { recursive: true });
+  let n = 0;
+  return (x) => {
+    const i = String(++n).padStart(3, '0');
+    const form = x.form?.map(([k, v]) => [
+      k,
+      /login\.aspx/i.test(x.url) && /uid|prol|pass|pwd|user/i.test(k) ? '[not recorded]' : /^(__VIEWSTATE|__EVENTVALIDATION)$/.test(k) ? `[${v.length} chars]` : v,
+    ]);
+    writeFileSync(join(dir, `${i}.json`), JSON.stringify({ method: x.method, url: x.url, status: x.status, location: x.location, form }, null, 2));
+    if (x.html) writeFileSync(join(dir, `${i}.html`), x.html.replace(/(id="(?:__VIEWSTATE|__EVENTVALIDATION)" value=")[^"]*/g, '$1[removed]'));
+  };
+}
 
 /**
  * Start the companion web server.
  * target: { kind: 'mock' | 'live', host } is shown in the page header so it's obvious where data goes.
  */
 export async function startCompanion({
-  baseUrl, target, port = 4600, host = '127.0.0.1', idleMs, maxSessions, fetch, captureDir,
-  publicUrl = null, // e.g. 'https://companion.example.org' when hosted behind a proxy; fixes the allowed origin
-  accessCode = null, // when set, visitors enter this code before they can reach the CareConsole sign-in
+  baseUrl, target, port = 4600, host = '127.0.0.1', maxSessions, fetch, captureDir,
+  publicUrl = null, // e.g. 'https://companion.example.org' when hosted behind a proxy; fixes this site's origin
+  allowedOrigins = [], // other sites whose pages may call this API
 }) {
   const files = Object.fromEntries(
     Object.entries(PUBLIC).map(([path, [file, type]]) => [path, { body: readFileSync(join(here, '..', 'public', file)), type }]),
   );
-  const sessions = createSessions({ baseUrl, idleMs, maxSessions, fetch, captureDir });
-  const origin = publicUrl ? new URL(publicUrl).origin : null;
-  const secureCookie = origin?.startsWith('https:') ?? false;
-  const cookieAttrs = `HttpOnly; SameSite=Strict; Path=/${secureCookie ? '; Secure' : ''}`;
-
-  // Access code gate. The cookie holds a keyed hash of the code (random key per server start), never the code.
-  const accessKey = randomBytes(32);
-  const accessToken = accessCode ? createHmac('sha256', accessKey).update(accessCode).digest('base64url') : null;
-  const accessAttempts = new Map(); // ip -> { n, since }
-  const hasAccess = (req) => {
-    if (!accessToken) return true;
-    const got = new RegExp(`(?:^|;\\s*)${ACCESS_COOKIE}=([^;]+)`).exec(req.headers.cookie || '')?.[1] ?? '';
-    return got.length === accessToken.length && timingSafeEqual(Buffer.from(got), Buffer.from(accessToken));
-  };
+  const store = memoryStore({ max: maxSessions });
+  const handle = createApi({
+    baseUrl, target, store, allowedOrigins, fetch, log: note,
+    clientOptions: captureDir ? { trace: captureTo(captureDir) } : {},
+  });
+  const fixedOrigin = publicUrl ? new URL(publicUrl).origin : null;
+  const sweeper = setInterval(() => store.sweep(new Date().toISOString()), 30000);
+  sweeper.unref();
 
   const server = http.createServer(async (req, res) => {
-    const url = new URL(req.url, 'http://localhost');
-    const headers = {};
-    const json = (status, obj) => {
-      res.writeHead(status, { ...SECURITY_HEADERS, ...headers, 'content-type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify(obj));
-    };
-    const sid = new RegExp(`(?:^|;\\s*)${COOKIE}=([^;]+)`).exec(req.headers.cookie || '')?.[1] ?? null;
-    const clearCookie = () => (headers['set-cookie'] = `${COOKIE}=; Max-Age=0; ${cookieAttrs}`);
-
     try {
-      if (req.method === 'GET' && files[url.pathname]) {
-        const f = files[url.pathname];
-        res.writeHead(200, { ...SECURITY_HEADERS, 'content-type': f.type });
-        return res.end(f.body);
+      const path = req.url.split('?')[0];
+      if (req.method === 'GET' && files[path]) {
+        res.writeHead(200, { ...PAGE_HEADERS, 'content-type': files[path].type });
+        return res.end(files[path].body);
       }
-      if (req.method === 'GET' && url.pathname === '/healthz') return json(200, { ok: true });
-      if (req.method === 'GET' && url.pathname === '/api/config') {
-        return json(200, { target, accessCode: accessToken ? (hasAccess(req) ? 'ok' : 'needed') : 'none' });
+      if (path === '/healthz' || path.startsWith('/api/')) {
+        // This site's own origin: fixed when hosted, else whatever address the browser used to reach us.
+        const own = [`http://${req.headers.host}`, `https://${req.headers.host}`];
+        const selfOrigin = fixedOrigin ?? (own.includes(req.headers.origin) ? req.headers.origin : own[0]);
+        const request = new Request(new URL(req.url, selfOrigin), {
+          method: req.method,
+          headers: Object.entries(req.headers).flatMap(([k, v]) => (Array.isArray(v) ? v.map((x) => [k, x]) : [[k, v]])),
+          body: ['GET', 'HEAD', 'OPTIONS'].includes(req.method) ? undefined : Readable.toWeb(req),
+          duplex: 'half',
+        });
+        const response = await handle(request, { selfOrigin });
+        res.writeHead(response.status, Object.fromEntries(response.headers));
+        return res.end(Buffer.from(await response.arrayBuffer()));
       }
-      if (!url.pathname.startsWith('/api/')) throw new HttpError(404, 'Not found.');
-
-      if (req.method === 'POST') {
-        // CSRF: only this site's own pages may post (browsers always send Origin on cross-site POSTs).
-        const ok = origin
-          ? req.headers.origin === origin
-          : req.headers.origin === `http://${req.headers.host}` || req.headers.origin === `https://${req.headers.host}`;
-        if (!ok) throw new HttpError(403, 'Wrong origin.');
-      }
-
-      // ---- access code (only when ACCESS_CODE is set)
-      if (req.method === 'POST' && url.pathname === '/api/access') {
-        if (!accessToken) return json(200, { ok: true });
-        const ip = req.socket.remoteAddress || '?';
-        const a = accessAttempts.get(ip);
-        const now = Date.now();
-        if (a && now - a.since < 15 * 60000 && a.n >= 10) return json(429, { problems: ['Too many tries. Please wait 15 minutes.'] });
-        const body = await readJson(req);
-        const code = typeof body.code === 'string' ? body.code.trim() : '';
-        const given = createHmac('sha256', accessKey).update(code).digest('base64url');
-        if (!timingSafeEqual(Buffer.from(given), Buffer.from(accessToken))) {
-          accessAttempts.set(ip, a && now - a.since < 15 * 60000 ? { n: a.n + 1, since: a.since } : { n: 1, since: now });
-          note('access code refused');
-          return json(401, { problems: ["That access code isn't right."] });
-        }
-        accessAttempts.delete(ip);
-        headers['set-cookie'] = `${ACCESS_COOKIE}=${accessToken}; Max-Age=${12 * 3600}; ${cookieAttrs}`;
-        return json(200, { ok: true });
-      }
-      if (!hasAccess(req)) return json(403, { problems: ['Enter the access code first.'], accessCode: 'needed' });
-
-      // ---- sign in
-      if (req.method === 'POST' && url.pathname === '/api/signin') {
-        const body = await readJson(req);
-        const username = typeof body.username === 'string' ? body.username.trim() : '';
-        const password = typeof body.password === 'string' ? body.password : '';
-        if (!username || !password) return json(400, { problems: ['Enter your CareConsole username and password.'] });
-        if (sid) await sessions.end(sid);
-
-        let newSid;
-        try {
-          newSid = await sessions.create(username, password);
-        } catch (e) {
-          if (e instanceof SignInError) {
-            note(`sign-in failed (${e.reason})`);
-            return json(e.reason === 'form' ? 502 : 401, { problems: [e.message] });
-          }
-          if (e instanceof CareConsoleError || e?.name === 'TypeError' || e?.name === 'TimeoutError') {
-            note(`sign-in failed (couldn't reach CareConsole: ${e.name})`);
-            return json(502, { problems: ["Couldn't reach CareConsole just now. Please try again in a minute."] });
-          }
-          if (e.message === 'busy') return json(503, { problems: ['Too many people are signed in right now. Please try again in a few minutes.'] });
-          throw e;
-        }
-        headers['set-cookie'] = `${COOKIE}=${newSid}; ${cookieAttrs}`;
-        const s = sessions.get(newSid);
-        const { screen } = await readScreen(s.cc);
-        note(`signed in (${screen.kind})`);
-        return json(200, { screen });
-      }
-
-      // ---- sign out
-      if (req.method === 'POST' && url.pathname === '/api/signout') {
-        if (sid) await sessions.end(sid);
-        clearCookie();
-        note('signed out');
-        return json(200, { ok: true });
-      }
-
-      // ---- everything else needs a session
-      const s = sessions.get(sid);
-      if (!s) {
-        clearCookie();
-        return json(401, { problems: ['Please sign in.'], signedOut: true });
-      }
-      if (s.busy) return json(409, { problems: ['Still working on your last answer…'] });
-
-      if (req.method === 'GET' && url.pathname === '/api/screen') {
-        s.busy = true;
-        try {
-          const { screen } = await readScreen(s.cc);
-          if (screen.kind === 'signed-out') return signedOutByCareConsole();
-          return json(200, { screen });
-        } finally {
-          s.busy = false;
-        }
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/act') {
-        const body = await readJson(req);
-        s.busy = true;
-        try {
-          const before = await readScreen(s.cc);
-          if (before.screen.kind === 'signed-out') return signedOutByCareConsole();
-          if (body.screenId !== before.screen.id) {
-            return json(409, { problems: ['CareConsole moved on from that step. Here is where it is now.'], screen: before.screen });
-          }
-
-          try {
-            await act(s.cc, before.screen, before.p, body);
-          } catch (e) {
-            if (!(e instanceof StepProblem) && !(e instanceof CareConsoleError)) throw e;
-            const now = await readScreen(s.cc);
-            note(`step not accepted (${before.screen.kind})`);
-            return json(422, { problems: e.problems ?? [e.message], screen: now.screen });
-          }
-
-          const after = await readScreen(s.cc);
-          if (after.screen.kind === 'signed-out') {
-            await sessions.end(sid, { signOut: false });
-            clearCookie();
-            note(`step done (${before.screen.kind}) → signed out`);
-            return json(200, { screen: { kind: before.screen.kind === 'end' ? 'finished' : 'signed-out', id: null } });
-          }
-          // CareConsole re-shows the same page with its own messages when it refuses an answer.
-          if (after.screen.kind === before.screen.kind && after.screen.text === before.screen.text && !['vital-grid', 'readings'].includes(before.screen.kind)) {
-            const errs = await pageErrors(s.cc);
-            if (errs.length) {
-              note(`step refused by CareConsole (${before.screen.kind})`);
-              return json(422, { problems: errs, screen: after.screen });
-            }
-          }
-          note(`step done (${before.screen.kind} → ${after.screen.kind})`);
-          return json(200, { screen: after.screen });
-        } finally {
-          s.busy = false;
-        }
-      }
-
-      throw new HttpError(404, 'Not found.');
-
-      async function signedOutByCareConsole() {
-        await sessions.end(sid, { signOut: false });
-        clearCookie();
-        note('CareConsole session ended');
-        return json(401, { problems: ['CareConsole signed you out (it does that after a few minutes without activity). Please sign in again.'], signedOut: true });
-      }
+      res.writeHead(404, { ...PAGE_HEADERS, 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ problems: ['Not found.'] }));
     } catch (e) {
-      if (res.headersSent) return res.end();
-      if (e instanceof HttpError) return json(e.status, { problems: [e.message] });
-      // Never log the message or stack: they can contain what the patient typed.
       note(`server error (${e?.name})`);
-      return json(500, { problems: ['Something went wrong while talking to CareConsole. Please try again.'] });
+      if (!res.headersSent) res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ problems: ['Something went wrong. Please try again.'] }));
     }
   });
   server.headersTimeout = 60000;
@@ -272,11 +114,12 @@ export async function startCompanion({
   const addr = server.address();
   return {
     server,
+    store,
     url: `http://${host === '127.0.0.1' ? 'localhost' : host}:${addr.port}`,
     async close() {
+      clearInterval(sweeper);
       server.closeAllConnections?.();
       await new Promise((r) => server.close(r));
-      await sessions.closeAll();
     },
   };
 }
@@ -312,14 +155,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     console.log(`*** LIVE CareConsole: ${baseUrl}. Check-ins sent here go into real patient records. ***`);
   }
 
-  // Hosting settings (see README "Hosting"). Defaults keep it on this computer only.
+  // Hosting settings (see README). Defaults keep it on this computer only.
   const host = process.env.HOST || '127.0.0.1';
   const publicUrl = process.env.PUBLIC_URL || null;
-  const accessCode = process.env.ACCESS_CODE || null;
   const loopback = ['127.0.0.1', 'localhost', '::1'].includes(host);
-  if (!loopback && !accessCode) {
-    console.warn('*** WARNING: reachable from other machines with no ACCESS_CODE set. Anyone who finds this site can use it to try CareConsole sign-ins. ***');
-  }
   if (!loopback && !publicUrl?.startsWith('https://')) {
     console.warn('*** WARNING: PUBLIC_URL is not an https:// address. Passwords must only travel over HTTPS. ***');
   }
@@ -330,11 +169,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     host,
     port: Number(args.port),
     publicUrl,
-    accessCode,
+    allowedOrigins: (process.env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean),
     maxSessions: process.env.MAX_SESSIONS ? Number(process.env.MAX_SESSIONS) : undefined,
     captureDir: args.capture ?? null,
   });
-  console.log(`Companion site on ${publicUrl || app.url}${accessCode ? ' (access code required)' : ''}`);
+  console.log(`Companion site on ${publicUrl || app.url}`);
   const stop = async () => {
     await app.close();
     process.exit(0);

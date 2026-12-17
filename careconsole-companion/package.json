@@ -8,7 +8,8 @@
     "dev": "node src/server.js --mock",
     "start": "node src/server.js",
     "share": "node src/share.js",
-    "test": "node test/companion.test.js"
+    "test": "node test/companion.test.js",
+    "build:function": "node ../supabase/build.mjs"
   },
   "engines": {
     "node": ">=20"

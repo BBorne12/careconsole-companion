@@ -40,12 +40,16 @@ keep them private and delete them after use.
 ## How it works
 
 ```
-patient's browser ──(companion screens)──> companion server ──(CareConsole's own form posts, per patient)──> CareConsole
+patient's browser ──(companion screens)──> API (src/api.js) ──(CareConsole's own form posts, per patient)──> CareConsole
+                                            locally: src/server.js · hosted: Supabase function (../supabase)
 ```
 
-1. **Sign in** (`POST /api/signin`): the server posts CareConsole's login form. The password is sent to
-   CareConsole once and dropped. The server keeps that patient's CareConsole cookies and current page in
-   memory; the patient gets an HttpOnly, SameSite=Strict session cookie.
+1. **Sign in** (`POST /api/signin`): the API posts CareConsole's login form. The password is sent to
+   CareConsole once and dropped. The browser gets a random session token (kept in that tab's
+   `sessionStorage`, sent as `Authorization: Bearer …`). Between requests the patient's CareConsole cookies
+   and current page are kept **sealed** (`src/vault.js`): gzipped and AES-256-GCM encrypted with a key derived
+   from that token, filed under a hash of it. Locally that's memory; hosted, one Supabase table. Without the
+   tab's token nobody can open it. Only one step per session runs at a time.
 2. **Screen** (`GET /api/screen`, `src/screens.js`): the current CareConsole page is turned into a screen:
 
    | CareConsole page | Companion screen |
@@ -73,11 +77,12 @@ Like on CareConsole, **each answer is saved as the patient goes**; there's no ba
 
 ## Privacy and safety choices
 
-- **Nothing is stored on disk**, and nothing in browser storage. CareConsole sessions live in server memory.
-- **Server logs carry no patient data**: only step kinds ("step done (choice → entry)"). Error messages and
+- **No accounts, readings or passwords are kept.** Only the sealed session above, deleted at sign-out or
+  12 minutes after the last step; the browser keeps only the token, and only for that tab.
+- **Logs carry no patient data**: only step kinds ("step done (choice → entry)"). Error messages and
   stacks are never logged (they can contain what the patient typed).
-- Listens on **127.0.0.1 only** unless `HOST` is set. POSTs must come from the site's own origin (CSRF).
-  Strict CSP, `nosniff`, `no-referrer`, `no-store`, 32 KB body limit, at most 200 signed-in patients at once.
+- Local server listens on **127.0.0.1 only** unless `HOST` is set. The API only answers pages from its own
+  site or the allowed ones (CORS). Strict CSP, `nosniff`, `no-referrer`, `no-store`, 32 KB body limit.
 - Requests to CareConsole carry a normal browser User-Agent plus `CareConsoleCompanion/0.2`, so they can be
   told apart in CareConsole's logs, and never leave CareConsole's own address.
 - **Mock by default**: `npm run dev` never touches a real site; `npm start` refuses to run without a base URL.
@@ -87,7 +92,7 @@ Like on CareConsole, **each answer is saved as the patient goes**; there's no ba
 - **Credential handling needs review.** The companion handles patients' CareConsole passwords (once, in
   memory) and holds their CareConsole session. That's inherent to driving the web pages on their behalf; a
   direct API with its own auth (SSO/OAuth) is the real fix. Check against the system's ATO/security plan.
-- HTTPS (then start with `secureCookie: true`), a real host, rate limiting on sign-in, PHI-free audit logs.
+- An authorized host, rate limiting on sign-in, PHI-free audit logs.
 - Time zones: reading times are sent exactly as the patient entered them (wall-clock), but the "not in the
   future" check uses the server's clock. Fine in US time zones on a UTC server; revisit for others.
 - Not mapped yet: what follows a "Yes" to the symptom/coordinator questions (any page type the companion
@@ -102,13 +107,14 @@ Like on CareConsole, **each answer is saved as the patient goes**; there's no ba
 ## Layout
 
 ```
-src/server.js    HTTP server, static files, /api/config, /api/signin, /api/screen, /api/act, /api/signout
+src/api.js       the API as one web-standard handler (config, signin, screen, act, signout) + in-memory store
+src/vault.js     seals/unseals a session with the browser's token (Web Crypto; Node and Deno)
+src/server.js    local Node server: page files + /api/* → api.js
 src/share.js     npm run share: starts the companion plus a Cloudflare quick tunnel and prints the public link
-src/sessions.js  one CareConsole client (cookies + current page) per signed-in patient; idle sign-out
 src/screens.js   CareConsole page → screen; answer → CareConsole form post (uses careconsole-runner/src/client.js)
 src/fields.js    labels/units per vital field, reading checks
 src/readings.js  Review My Vitals JSON (tmpHF) → display rows and chart series
 public/chart.js  trend charts (plain SVG; hover, touch and arrow-key readout)
-public/          index.html, app.js (plain DOM, no framework), styles.css
+public/          index.html, app.js (plain DOM, no framework), styles.css, config.js (where the API is)
 test/            end-to-end tests against careconsole-runner's mock
 ```

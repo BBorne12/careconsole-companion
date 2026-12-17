@@ -1,0 +1,8 @@
+# Only the "careconsole" function lives here. It is deployed into an existing Supabase project (shared with
+# another app), so this folder deliberately has NO migrations: never run `supabase db push` or `db reset`
+# from here. The one table it needs is created by careconsole_sessions.sql (see supabase/README.md).
+project_id = "careconsole-companion"
+
+# The function checks its own session tokens; Supabase sign-in isn't used.
+[functions.careconsole]
+verify_jwt = false
