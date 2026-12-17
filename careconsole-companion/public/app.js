@@ -816,11 +816,20 @@ async function refreshMonitor(card, note = null) {
 }
 
 function bleProblem(e) {
-  if (e?.name === 'NotFoundError') return 'No monitor was chosen. Make sure it’s showing “Pr” (or has just shown a reading), then try again.';
+  if (e?.name === 'NotFoundError' && /cancel|chooser/i.test(e.message)) return 'No monitor was chosen. Make sure it’s showing “Pr” (or has just shown a reading), then try again.';
   if (e?.name === 'SecurityError' || e?.name === 'NotAllowedError') return 'This browser didn’t allow Bluetooth. Check that Bluetooth is allowed for this site and turned on.';
   if (e?.message === 'not-found') return 'Couldn’t reach the monitor. It only connects for a short time, so try again and keep it close by.';
   if (e?.message === 'no-reading') return 'The monitor connected but didn’t send a reading. Take the reading again, or type it in.';
   return 'Something went wrong talking to the monitor. Try again, or type your reading in.';
+}
+
+/** The message, plus the technical details in small print (to report if a monitor won't work). */
+function showBleProblem(status, e) {
+  console.warn('Bluetooth:', e);
+  status.textContent = bleProblem(e);
+  if (e?.name && !['not-found', 'no-reading'].includes(e.message)) {
+    status.append(h('small', { class: 'dlg-detail' }, `Details: ${e.name}${e.message ? `: ${e.message}` : ''}`));
+  }
 }
 
 const windowsTip = () => (/windows/i.test(navigator.userAgent)
@@ -858,7 +867,7 @@ function pairDialog(onPaired) {
     } catch (e) {
       if (e?.name === 'AbortError') return;
       status.className = 'dlg-status bad';
-      status.textContent = bleProblem(e);
+      showBleProblem(status, e);
       findBtn.disabled = false;
       findBtn.lastChild.textContent = 'Try again';
     }
@@ -902,7 +911,7 @@ async function readingDialog(onReading) {
     } catch (e) {
       if (e?.name === 'AbortError') return;
       status.className = 'dlg-status bad';
-      status.textContent = bleProblem(e);
+      showBleProblem(status, e);
       if (getBtn) {
         getBtn.disabled = false;
         getBtn.lastChild.textContent = 'Try again';

@@ -509,3 +509,4 @@ body[data-layout="focus"] { background: #18587d; }
 .monitor-or { font-size: 13.5px; opacity: .85; }
 .monitor-note { display: flex; gap: 10px; align-items: flex-start; font-size: 13.5px; line-height: 1.5; opacity: .92; flex: 1 1 260px; }
 .monitor-note svg { width: 18px; height: 18px; flex: none; margin-top: 2px; }
+.dlg-detail { display: block; width: 100%; font-size: 11.5px; font-weight: 400; color: var(--muted); margin-top: 4px; word-break: break-word; }

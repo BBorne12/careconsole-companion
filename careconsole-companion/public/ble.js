@@ -151,7 +151,7 @@ async function connect(device, { signal, until }) {
         let timer;
         const server = await Promise.race([
           device.gatt.connect(),
-          new Promise((_, reject) => (timer = setTimeout(() => reject(new Error('timeout')), 15000))),
+          new Promise((_, reject) => (timer = setTimeout(() => reject(new Error('timeout')), 25000))),
         ]).finally(() => clearTimeout(timer));
         aborted(signal);
         return server;
@@ -168,12 +168,36 @@ async function connect(device, { signal, until }) {
   }
 }
 
-/** Turn on readings and collect what the monitor sends until it goes quiet. */
-async function collect(server, { quietMs, maxMs, signal, onFirst }) {
-  const service = await server.getPrimaryService(BP_SERVICE);
-  const ch = await service.getCharacteristic(BP_MEASUREMENT);
+/** Rejects if `p` takes longer than `ms` (a GATT step can hang when the monitor goes away mid-step). */
+function withTimeout(p, ms, what) {
+  let t;
+  return Promise.race([p, new Promise((_, reject) => (t = setTimeout(() => reject(new Error(`${what} timed out`)), ms)))])
+    .finally(() => clearTimeout(t));
+}
+
+/**
+ * The monitor ends the connection by itself when it's done: right after pairing (it shows "End") and after
+ * sending its readings. Chrome then reports the step it was on as failed with a NetworkError. That's normal.
+ */
+const hungUp = (e, device) => !device.gatt.connected || e?.name === 'NetworkError';
+
+/** Set the monitor's clock, which it uses to stamp readings. Best effort: not every model allows it. */
+async function setClock(service) {
+  try {
+    const dt = await withTimeout(service.getCharacteristic(DATE_TIME), 5000, 'clock');
+    const bytes = dateTimeBytes();
+    await withTimeout(dt.writeValueWithResponse ? dt.writeValueWithResponse(bytes) : dt.writeValue(bytes), 5000, 'clock');
+  } catch { /* fine */ }
+}
+
+/**
+ * Turn on readings and collect what the monitor sends until it goes quiet or hangs up.
+ * Never throws for Bluetooth errors: returns { got, error } and the caller decides what an error means.
+ */
+async function collect(device, server, { quietMs, maxMs, signal, onFirst }) {
   const got = [];
   let last = 0;
+  let ch = null;
   const onValue = (e) => {
     try {
       got.push(parseMeasurement(e.target.value));
@@ -183,23 +207,35 @@ async function collect(server, { quietMs, maxMs, signal, onFirst }) {
       // ignore a malformed packet
     }
   };
-  ch.addEventListener('characteristicvaluechanged', onValue);
-  // Turning on indications needs an encrypted link, which is what makes the phone or computer bond with the monitor.
-  await ch.startNotifications();
-  // The monitor stamps readings with its own clock, so keep it right (best effort: not every model allows it).
+  let error = null;
   try {
-    const dt = await service.getCharacteristic(DATE_TIME);
-    if (dt.writeValueWithResponse) await dt.writeValueWithResponse(dateTimeBytes());
-    else await dt.writeValue(dateTimeBytes());
-  } catch { /* fine */ }
-  const start = Date.now();
-  while (Date.now() - start < maxMs && !(got.length && Date.now() - last > quietMs) && !signal?.aborted && server.connected !== false) {
-    await sleep(200);
+    const service = await withTimeout(server.getPrimaryService(BP_SERVICE), 20000, 'Finding the blood pressure service');
+    // A&D's order: set the clock first, then turn on readings.
+    await setClock(service);
+    ch = await withTimeout(service.getCharacteristic(BP_MEASUREMENT), 20000, 'Finding readings');
+    ch.addEventListener('characteristicvaluechanged', onValue);
+    // Turning on readings needs an encrypted link, which makes the phone or computer bond with the monitor
+    // (it may show a "Pair?" prompt, so allow time to tap it).
+    await withTimeout(ch.startNotifications(), 45000, 'Turning on readings');
+    const start = Date.now();
+    while (Date.now() - start < maxMs && !(got.length && Date.now() - last > quietMs) && !signal?.aborted && device.gatt.connected) {
+      await sleep(200);
+    }
+  } catch (e) {
+    error = e;
   }
-  ch.removeEventListener('characteristicvaluechanged', onValue);
-  await ch.stopNotifications().catch(() => {});
-  return got;
+  if (ch) {
+    ch.removeEventListener('characteristicvaluechanged', onValue);
+    if (device.gatt.connected) await ch.stopNotifications().catch(() => {});
+  }
+  return { got, error };
 }
+
+const remember = (device, pairedAt = Date.now()) => {
+  const info = { id: device.id, name: device.name || 'A&D blood pressure monitor', pairedAt };
+  saved.set(info);
+  return info;
+};
 
 /**
  * Pair a monitor. The patient has put it in pairing mode ("Pr"); this opens the browser's list (call from a tap).
@@ -210,15 +246,13 @@ export async function pair({ onStatus = () => {}, signal } = {}) {
   const device = await chooseDevice('pair');
   onStatus('connecting');
   const server = await connect(device, { signal, until: Date.now() + 45000 });
-  try {
-    onStatus('bonding');
-    await collect(server, { quietMs: 800, maxMs: 2500, signal });
-  } finally {
-    device.gatt.disconnect();
-  }
-  const info = { id: device.id, name: device.name || 'A&D blood pressure monitor', pairedAt: Date.now() };
-  saved.set(info);
-  return info;
+  onStatus('bonding');
+  const { error } = await collect(device, server, { quietMs: 800, maxMs: 3000, signal });
+  try { device.gatt.disconnect(); } catch { /* already gone */ }
+  aborted(signal);
+  // Connected, and either finished or the monitor hung up (what it does once paired): it's paired.
+  if (error && !hungUp(error, device)) throw error;
+  return remember(device);
 }
 
 /**
@@ -233,19 +267,23 @@ export async function takeReading({ onStatus = () => {}, signal, listenMs = 4 * 
   else {
     onStatus('choosing');
     device = await chooseDevice('reading');
-    saved.set({ ...(saved.get() ?? {}), id: device.id, name: device.name || 'A&D blood pressure monitor', pairedAt: saved.get()?.pairedAt ?? Date.now() });
+    remember(device, saved.get()?.pairedAt ?? Date.now());
     onStatus('connecting');
   }
-  const server = await connect(device, { signal, until: Date.now() + listenMs });
-  try {
+  const until = Date.now() + listenMs;
+  for (;;) {
+    const server = await connect(device, { signal, until });
     onStatus('connecting');
-    const got = await collect(server, { quietMs: 2500, maxMs: 30000, signal, onFirst: () => onStatus('receiving') });
+    const { got, error } = await collect(device, server, { quietMs: 2500, maxMs: 30000, signal, onFirst: () => onStatus('receiving') });
+    try { device.gatt.disconnect(); } catch { /* already gone */ }
     aborted(signal);
-    if (!got.length) throw new Error('no-reading');
     // Stored readings come oldest first; the one just taken is the last.
-    return got[got.length - 1];
-  } finally {
-    device.gatt.disconnect();
+    if (got.length) return got[got.length - 1];
+    if (!error) throw new Error('no-reading');
+    if (!hungUp(error, device) || Date.now() > until) throw error;
+    // It hung up before sending anything (it can connect briefly while still measuring): keep listening.
+    onStatus('waiting');
+    await sleep(1000);
   }
 }
 
@@ -270,10 +308,20 @@ function fakeDevice(mode) {
   const ch = {
     addEventListener: (_, f) => listeners.add(f),
     removeEventListener: (_, f) => listeners.delete(f),
+    // Like the real monitor: once paired it hangs up (and Chrome reports the step as failed); after sending
+    // its reading it hangs up too.
     async startNotifications() {
-      if (mode === 'reading') setTimeout(() => listeners.forEach((f) => f({ target: { value: measurement() } })), 600);
+      if (mode === 'pair') {
+        await sleep(300);
+        connected = false;
+        throw new DOMException('GATT Server is disconnected. Cannot perform GATT operations.', 'NetworkError');
+      }
+      setTimeout(() => listeners.forEach((f) => f({ target: { value: measurement() } })), 600);
+      setTimeout(() => (connected = false), 1400);
     },
-    async stopNotifications() {},
+    async stopNotifications() {
+      if (!connected) throw new DOMException('GATT Server is disconnected.', 'NetworkError');
+    },
   };
   const server = {
     get connected() { return connected; },
