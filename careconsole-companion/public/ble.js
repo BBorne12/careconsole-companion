@@ -19,6 +19,26 @@ const DATE_TIME = 0x2a08;
 const SAVED = 'ccc_bp_monitor';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// Step log for troubleshooting a monitor: each Bluetooth step with the time since the start. It's only shown
+// in the dialog ("Technical details"), for the patient to copy if asked; it's never sent anywhere.
+let logLine = null;
+let logStart = 0;
+const errText = (e) => `${e?.name ?? 'Error'}${e?.message ? `: ${e.message}` : ''}`;
+const note = (msg) => logLine?.(`${((Date.now() - logStart) / 1000).toFixed(1).padStart(5)}s  ${msg}`);
+export function startLog(onLine) {
+  logLine = onLine;
+  logStart = Date.now();
+  note(`browser: ${navigator.userAgent}`);
+  note(`getDevices: ${navigator.bluetooth?.getDevices ? 'yes' : 'no'}${simulated ? ' (practice monitor)' : ''}`);
+}
+export const stopLog = () => (logLine = null);
+const watched = new WeakSet();
+function watch(device) {
+  if (watched.has(device) || !device?.addEventListener) return;
+  watched.add(device);
+  device.addEventListener('gattserverdisconnected', () => note('monitor disconnected'));
+}
+
 let simulated = false; // the practice site uses a pretend monitor, so the flow can be tried without one
 // Tests can make the pretend monitor behave like Chrome without getDevices() (the default today).
 let simulatedNoGetDevices = false;
@@ -122,8 +142,16 @@ const FILTERS = { filters: [{ services: [BP_SERVICE] }, { namePrefix: 'A&D' }, {
 
 /** Opens the browser's device list (needs a tap). Resolves with the chosen device. */
 async function chooseDevice(purpose) {
-  if (simulated) return fakeDevice(purpose);
-  return navigator.bluetooth.requestDevice(FILTERS);
+  note('opening the device list');
+  try {
+    const device = simulated ? fakeDevice(purpose) : await navigator.bluetooth.requestDevice(FILTERS);
+    note(`chosen: ${device.name || '(no name)'}`);
+    watch(device);
+    return device;
+  } catch (e) {
+    note(`device list: ${errText(e)}`);
+    throw e;
+  }
 }
 
 // The monitor picked from the browser's list during this visit. The page can connect to it again without the
@@ -140,10 +168,13 @@ async function rememberedDevice() {
   if (live?.id === v.id) return live;
   if (!navigator.bluetooth?.getDevices) return null;
   const list = await navigator.bluetooth.getDevices().catch(() => []);
-  return list.find((d) => d.id === v.id) ?? null;
+  const found = list.find((d) => d.id === v.id) ?? null;
+  note(found ? 'paired monitor found without the list' : `paired monitor not among the ${list.length} device(s) this site may use`);
+  if (found) watch(found);
+  return found;
 }
 
-/** True when "Take reading" can start listening right away (otherwise the patient picks the monitor after measuring). */
+/** True when "Take reading" can start listening right away (otherwise the patient picks the monitor from the list first). */
 export async function canListen() {
   return !!(await rememberedDevice());
 }
@@ -157,19 +188,22 @@ async function connect(device, { signal, until }) {
   const stop = () => device.gatt?.connected && device.gatt.disconnect();
   signal?.addEventListener('abort', stop, { once: true });
   try {
-    for (;;) {
+    for (let attempt = 1; ; attempt++) {
       aborted(signal);
       try {
         // A connect attempt to a monitor that isn't advertising can hang; give each one a time limit.
+        note(`connecting (try ${attempt})`);
         let timer;
         const server = await Promise.race([
           device.gatt.connect(),
           new Promise((_, reject) => (timer = setTimeout(() => reject(new Error('timeout')), 25000))),
         ]).finally(() => clearTimeout(timer));
         aborted(signal);
+        note('connected');
         return server;
       } catch (e) {
         if (e?.name === 'AbortError' || signal?.aborted) throw new DOMException('Stopped', 'AbortError');
+        note(`connect failed: ${errText(e)}`);
         if (e?.name === 'SecurityError' || e?.name === 'NotFoundError') throw e;
         if (Date.now() > until) throw new Error('not-found');
         try { device.gatt.disconnect(); } catch { /* not connected */ }
@@ -200,7 +234,10 @@ async function setClock(service) {
     const dt = await withTimeout(service.getCharacteristic(DATE_TIME), 5000, 'clock');
     const bytes = dateTimeBytes();
     await withTimeout(dt.writeValueWithResponse ? dt.writeValueWithResponse(bytes) : dt.writeValue(bytes), 5000, 'clock');
-  } catch { /* fine */ }
+    note('clock set');
+  } catch (e) {
+    note(`clock not set (fine): ${errText(e)}`);
+  }
 }
 
 /**
@@ -212,29 +249,36 @@ async function collect(device, server, { quietMs, maxMs, signal, onFirst }) {
   let last = 0;
   let ch = null;
   const onValue = (e) => {
+    const v = e.target.value;
+    note(`reading received (${v.byteLength} bytes: ${[...new Uint8Array(v.buffer, v.byteOffset, v.byteLength)].map((x) => x.toString(16).padStart(2, '0')).join(' ')})`);
     try {
-      got.push(parseMeasurement(e.target.value));
+      got.push(parseMeasurement(v));
       last = Date.now();
       if (got.length === 1) onFirst?.();
-    } catch {
-      // ignore a malformed packet
+    } catch (err) {
+      note(`couldn't read it: ${errText(err)}`); // ignore a malformed packet
     }
   };
   let error = null;
   try {
     const service = await withTimeout(server.getPrimaryService(BP_SERVICE), 20000, 'Finding the blood pressure service');
+    note('blood pressure service found');
     // A&D's order: set the clock first, then turn on readings.
     await setClock(service);
     ch = await withTimeout(service.getCharacteristic(BP_MEASUREMENT), 20000, 'Finding readings');
     ch.addEventListener('characteristicvaluechanged', onValue);
     // Turning on readings needs an encrypted link, which makes the phone or computer bond with the monitor
     // (it may show a "Pair?" prompt, so allow time to tap it).
+    note('turning on readings');
     await withTimeout(ch.startNotifications(), 45000, 'Turning on readings');
+    note('readings on; waiting for the monitor to send');
     const start = Date.now();
     while (Date.now() - start < maxMs && !(got.length && Date.now() - last > quietMs) && !signal?.aborted && device.gatt.connected) {
       await sleep(200);
     }
+    if (!got.length && device.gatt.connected && !signal?.aborted) note(`nothing sent in ${Math.round(maxMs / 1000)}s`);
   } catch (e) {
+    note(`failed: ${errText(e)}${device.gatt.connected ? '' : ' (monitor had disconnected)'}`);
     error = e;
   }
   if (ch) {
@@ -266,24 +310,26 @@ export async function pair({ onStatus = () => {}, signal } = {}) {
   aborted(signal);
   // Connected, and either finished or the monitor hung up (what it does once paired): it's paired.
   if (error && !hungUp(error, device)) throw error;
+  note('paired');
   return remember(device);
 }
 
 /**
- * Get a reading. With a remembered monitor, starts listening at once (call it, then the patient presses START);
- * otherwise opens the browser's list so the patient can pick the monitor once it shows a reading (call from a tap).
+ * Get a reading. Call it before the patient presses START: the monitor only connects for a short time once it
+ * has a reading, so the page must already be listening. With a remembered monitor it starts listening at once;
+ * otherwise it first opens the browser's list for the patient to pick the monitor (call from a tap).
  * onStatus: 'waiting' | 'choosing' | 'connecting' | 'receiving'
  * Resolves with the newest reading the monitor sent: { systolic, diastolic, pulse, takenAt, moved, cuffLoose, irregular }.
  */
 export async function takeReading({ onStatus = () => {}, signal, listenMs = 4 * 60 * 1000 } = {}) {
   let device = await rememberedDevice();
-  if (device) onStatus('waiting');
-  else {
+  if (!device) {
     onStatus('choosing');
     device = await chooseDevice('reading');
     remember(device, saved.get()?.pairedAt ?? Date.now());
-    onStatus('connecting');
   }
+  onStatus('waiting');
+  note('listening for the monitor');
   const until = Date.now() + listenMs;
   for (;;) {
     const server = await connect(device, { signal, until });
@@ -292,10 +338,14 @@ export async function takeReading({ onStatus = () => {}, signal, listenMs = 4 * 
     try { device.gatt.disconnect(); } catch { /* already gone */ }
     aborted(signal);
     // Stored readings come oldest first; the one just taken is the last.
-    if (got.length) return got[got.length - 1];
+    if (got.length) {
+      note(`done: ${got.length} reading(s) received`);
+      return got[got.length - 1];
+    }
     if (!error) throw new Error('no-reading');
     if (!hungUp(error, device) || Date.now() > until) throw error;
     // It hung up before sending anything (it can connect briefly while still measuring): keep listening.
+    note('hung up before sending anything; listening again');
     onStatus('waiting');
     await sleep(1000);
   }

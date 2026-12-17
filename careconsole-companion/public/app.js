@@ -965,9 +965,30 @@ const windowsTip = () => (/windows/i.test(navigator.userAgent)
   ? h('p', { class: 'dlg-note' }, 'On Windows: if the monitor doesn’t appear or won’t connect, pair it in ', b('Settings › Bluetooth & devices › Add device'), ' first (with “Pr” showing), then try again here.')
   : null);
 
+/** "Technical details": each Bluetooth step, to copy and send if a monitor won't work. Shown only here. */
+function bleLog() {
+  const lines = [];
+  const pre = h('pre', { class: 'ble-log-text' });
+  ble.startLog((line) => {
+    lines.push(line);
+    pre.textContent = lines.join('\n');
+  });
+  const copy = h('button', { type: 'button', class: 'btn link' }, 'Copy details');
+  copy.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      copy.textContent = 'Copied';
+    } catch {
+      copy.textContent = 'Couldn’t copy. Select the text above instead.';
+    }
+  });
+  return h('details', { class: 'ble-log' }, h('summary', {}, 'Technical details'), pre, copy);
+}
+
 /** Pairing, step by step. */
 function pairDialog(onPaired) {
   const ctl = new AbortController();
+  const log = bleLog();
   const status = h('p', { class: 'dlg-status', role: 'status', 'aria-live': 'polite' });
   const findBtn = h('button', { type: 'button', class: 'btn primary wide' }, svg(ICON.bluetooth), 'Find my monitor');
   const d = openDialog('Pair your blood pressure monitor', [
@@ -982,7 +1003,8 @@ function pairDialog(onPaired) {
     status,
     findBtn,
     ble.isSimulated() ? h('p', { class: 'dlg-note' }, 'Test mode: this uses a pretend monitor, so you can try the steps without one.') : null,
-  ], { onClose: () => ctl.abort() });
+    log,
+  ], { onClose: () => { ctl.abort(); ble.stopLog(); } });
   const say = { choosing: 'Choose your monitor from the list…', connecting: 'Connecting to the monitor…', bonding: 'Pairing…' };
   findBtn.addEventListener('click', async () => {
     findBtn.disabled = true;
@@ -1006,25 +1028,32 @@ function pairDialog(onPaired) {
 /** Take a reading with the paired monitor; it's saved to CareConsole as soon as it arrives. */
 async function readingDialog(onReading) {
   const ctl = new AbortController();
+  const log = bleLog();
   const listening = await ble.canListen();
   const status = h('p', { class: 'dlg-status busy', role: 'status', 'aria-live': 'polite' });
-  const getBtn = listening ? null : h('button', { type: 'button', class: 'btn primary wide' }, svg(ICON.bluetooth), 'Get my reading');
+  // The monitor only sends for a short time after it measures, so the app has to be listening before START.
+  // Without a way to reach the paired monitor directly, the patient picks it from the browser's list first.
+  const getBtn = listening ? null : h('button', { type: 'button', class: 'btn primary wide' }, svg(ICON.bluetooth), 'Connect to my monitor');
   const d = openDialog('Take your blood pressure', [
     steps([
       ['Sit with your back supported and feet flat. Rest your arm on a table at heart level.'],
       ['Wrap the cuff around your bare upper arm, about an inch above the elbow, snug but not tight.'],
-      ['Press ', b('START'), '. Stay still and don’t talk until the numbers show.'],
-      listening
-        ? ['Your reading comes here by itself and is saved to CareConsole.']
-        : ['When the numbers show on the monitor, tap ', b('Get my reading'), ', choose your monitor in the list and tap ', b('Pair'), '.'],
+      ...(listening
+        ? [['Press ', b('START'), '. Stay still and don’t talk until the numbers show.']]
+        : [
+          ['Tap ', b('Connect to my monitor'), '. With the list open, press ', b('START'), ' and stay still until the numbers show.'],
+          ['As soon as your monitor appears in the list, choose it and tap ', b('Pair'), '. It’s already paired: this only connects to it. If the list stops looking, tap ', b('Re-scan'), '.'],
+        ]),
+      ['Your reading comes here by itself and is saved to CareConsole.'],
     ]),
-    listening ? null : h('p', { class: 'dlg-note' }, 'The browser’s list always says “Pair”, but your monitor is already paired: this just connects to it to get the reading. After the first reading, the rest come in by themselves until you close the app.'),
+    listening ? null : h('p', { class: 'dlg-note' }, 'After this first reading, the next ones come in by themselves until you close the app.'),
     status,
     getBtn,
     h('button', { type: 'button', class: 'btn link wide', onclick: () => d.close() }, 'Cancel and type it in'),
-  ], { onClose: () => ctl.abort() });
+    log,
+  ], { onClose: () => { ctl.abort(); ble.stopLog(); } });
   const say = {
-    waiting: 'Waiting for your monitor… Press START when you’re ready.',
+    waiting: 'Waiting for your monitor… Press START now.',
     choosing: 'Choose your monitor in the list and tap Pair (this only connects)…',
     connecting: 'Monitor found. Getting your reading…',
     receiving: 'Reading received…',

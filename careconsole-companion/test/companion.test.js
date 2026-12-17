@@ -750,11 +750,20 @@ await test('Bluetooth in the page (practice monitor): pair, take a reading, save
     const first = await page.evaluate(async () => {
       const ble = await import(new URL('ble.js', document.baseURI).href);
       const seen = [];
+      const log = [];
+      ble.startLog((line) => log.push(line));
       const r = await ble.takeReading({ onStatus: (s) => seen.push(s) });
-      return { seen, ok: r.systolic > 0 };
+      ble.stopLog();
+      return { seen, log, ok: r.systolic > 0 };
     });
-    assert.equal(first.seen[0], 'choosing');
+    // Picked from the list first, then listening before the patient presses START.
+    assert.deepEqual(first.seen.slice(0, 2), ['choosing', 'waiting']);
     assert.ok(first.ok);
+    const steps = first.log.map((l) => l.replace(/^\s*[\d.]+s\s+/, ''));
+    for (const want of ['getDevices: no (practice monitor)', 'opening the device list', 'listening for the monitor', 'connected', 'readings on; waiting for the monitor to send', 'done: 1 reading(s) received']) {
+      assert.ok(steps.includes(want), `step log has "${want}":\n${first.log.join('\n')}`);
+    }
+    assert.ok(steps.some((s) => /^reading received \(16 bytes: 06 /.test(s)), 'raw bytes logged');
     assert.equal((await bleState()).listen, true, 'after the first reading, no list for the rest of the visit');
 
     // Account: the paired monitor, reminders, and install steps.

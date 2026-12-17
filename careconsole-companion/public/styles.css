@@ -591,3 +591,9 @@ body[data-layout="focus"] { background: #18587d; }
   .flame.big, .streak.skeleton { animation: none; }
   .burst { display: none; }
 }
+
+/* Bluetooth step log ("Technical details" in the monitor dialogs) */
+.ble-log { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; font-size: 13px; color: var(--muted); }
+.ble-log summary { cursor: pointer; font-weight: 500; padding: 4px 0; }
+.ble-log-text { margin-top: 8px; max-height: 180px; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 11.5px/1.5 ui-monospace, Consolas, monospace; color: var(--ink-2); background: var(--bg); border-radius: 10px; padding: 10px; }
+.ble-log .btn.link { padding: 8px 2px 2px; font-size: 13px; }
