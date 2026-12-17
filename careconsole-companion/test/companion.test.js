@@ -640,6 +640,26 @@ await test('Bluetooth in the page (practice monitor): pair, take a reading, save
     assert.ok(bp, 'a blood pressure reading reached CareConsole');
     assert.ok(submissions.every((s) => s.accepted));
 
+    // A new visit, as in Chrome without getDevices(): the paired monitor is picked from the browser's list once,
+    // then later readings in the same visit start listening by themselves.
+    await page.reload();
+    const bleState = () => page.evaluate(async () => {
+      const ble = await import(new URL('ble.js', document.baseURI).href);
+      return { sim: ble.isSimulated(), listen: await ble.canListen(), saved: ble.saved.get()?.id ?? null };
+    });
+    let st;
+    for (let i = 0; i < 50 && !(st = await bleState()).sim; i++) await page.waitForTimeout(100);
+    assert.deepEqual(st, { sim: true, listen: false, saved: 'practice-monitor' }, 'new visit: still paired, but the list is needed once');
+    const first = await page.evaluate(async () => {
+      const ble = await import(new URL('ble.js', document.baseURI).href);
+      const seen = [];
+      const r = await ble.takeReading({ onStatus: (s) => seen.push(s) });
+      return { seen, ok: r.systolic > 0 };
+    });
+    assert.equal(first.seen[0], 'choosing');
+    assert.ok(first.ok);
+    assert.equal((await bleState()).listen, true, 'after the first reading, no list for the rest of the visit');
+
     // Account: the paired monitor, reminders, and install steps.
     await page.evaluate(() => document.querySelector('[data-tab=account]:not(.tabs *)')?.click() ?? document.querySelector('[data-tab=account]').click());
     await page.getByRole('heading', { name: 'Account' }).waitFor();

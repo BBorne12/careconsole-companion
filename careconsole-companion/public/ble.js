@@ -20,7 +20,12 @@ const SAVED = 'ccc_bp_monitor';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let simulated = false; // the practice site uses a pretend monitor, so the flow can be tried without one
-export const useSimulator = (on) => (simulated = !!on);
+// Tests can make the pretend monitor behave like Chrome without getDevices() (the default today).
+let simulatedNoGetDevices = false;
+export const useSimulator = (on, { noGetDevices = false } = {}) => {
+  simulated = !!on;
+  simulatedNoGetDevices = !!noGetDevices;
+};
 export const isSimulated = () => simulated;
 
 /** 'yes' | 'ios' (iPhone/iPad without Bluetooth web support) | 'browser' (this browser lacks it) | 'off' (Bluetooth off or blocked) */
@@ -51,6 +56,7 @@ export const saved = {
   async clear() {
     const v = saved.get();
     localStorage.removeItem(SAVED);
+    live = null;
     // Also drop the browser's permission for it, where the browser supports that.
     if (v && !simulated && navigator.bluetooth?.getDevices) {
       const d = (await navigator.bluetooth.getDevices().catch(() => [])).find((x) => x.id === v.id);
@@ -120,11 +126,18 @@ async function chooseDevice(purpose) {
   return navigator.bluetooth.requestDevice(FILTERS);
 }
 
+// The monitor picked from the browser's list during this visit. The page can connect to it again without the
+// list until it's closed or reloaded. Chrome only lets a site find a device it was given on an earlier visit
+// through getDevices(), which is still behind a flag (chrome://flags/#enable-web-bluetooth-new-permissions-backend),
+// so without it the first reading of each visit goes through the list once.
+let live = null;
+
 /** The remembered monitor as a device we can connect to without asking again, if the browser allows it. */
 async function rememberedDevice() {
   const v = saved.get();
   if (!v) return null;
-  if (simulated) return fakeDevice('reading');
+  if (simulated) return simulatedNoGetDevices && live?.id !== v.id ? null : fakeDevice('reading');
+  if (live?.id === v.id) return live;
   if (!navigator.bluetooth?.getDevices) return null;
   const list = await navigator.bluetooth.getDevices().catch(() => []);
   return list.find((d) => d.id === v.id) ?? null;
@@ -232,6 +245,7 @@ async function collect(device, server, { quietMs, maxMs, signal, onFirst }) {
 }
 
 const remember = (device, pairedAt = Date.now()) => {
+  live = device;
   const info = { id: device.id, name: device.name || 'A&D blood pressure monitor', pairedAt };
   saved.set(info);
   return info;

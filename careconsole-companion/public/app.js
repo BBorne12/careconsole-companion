@@ -887,15 +887,16 @@ async function readingDialog(onReading) {
       ['Press ', b('START'), '. Stay still and don’t talk until the numbers show.'],
       listening
         ? ['Your reading comes here by itself and is saved to CareConsole.']
-        : ['When the numbers show on the monitor, tap ', b('Get my reading'), ' and choose your monitor.'],
+        : ['When the numbers show on the monitor, tap ', b('Get my reading'), ', choose your monitor in the list and tap ', b('Pair'), '.'],
     ]),
+    listening ? null : h('p', { class: 'dlg-note' }, 'The browser’s list always says “Pair”, but your monitor is already paired: this just connects to it to get the reading. After the first reading, the rest come in by themselves until you close the app.'),
     status,
     getBtn,
     h('button', { type: 'button', class: 'btn link wide', onclick: () => d.close() }, 'Cancel and type it in'),
   ], { onClose: () => ctl.abort() });
   const say = {
     waiting: 'Waiting for your monitor… Press START when you’re ready.',
-    choosing: 'Choose your monitor from the list…',
+    choosing: 'Choose your monitor in the list and tap Pair (this only connects)…',
     connecting: 'Monitor found. Getting your reading…',
     receiving: 'Reading received…',
   };
@@ -1180,7 +1181,9 @@ updateInstallButtons();
   try {
     const config = await (await fetch(API + '/config')).json();
     target = config.target;
-    ble.useSimulator(target?.kind === 'mock'); // the practice site gets a pretend monitor
+    // The practice site gets a pretend monitor that acts like Chrome does by default: a new visit can't reach
+    // the paired monitor until it's picked from the list once.
+    ble.useSimulator(target?.kind === 'mock', { noGetDevices: true });
     for (const [id, long] of [['target', true], ['target-m', false]]) {
       const el = document.getElementById(id);
       const badge = targetBadge(long);
