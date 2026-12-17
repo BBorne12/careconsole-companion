@@ -6,7 +6,7 @@ day**: each screen is built from the live CareConsole page (question wording, an
 their input ranges), and each answer is entered on that CareConsole page with its own controls, so it lands
 exactly as if the patient had typed it there. Nothing about the day's content is hard-coded.
 
-**Status (2026-12-16):** 13/13 tests pass against the mock CareConsole, including one that signs in and
+**Status (2026-12-16):** 14/14 tests pass against the mock CareConsole, including one that signs in and
 completes a session through the page in a browser. **On the real site** (test patient): sign-in, the
 "already done today" screen, the patient's own tiles, a weight entry (ranges and dates from the page) and Go
 Back all worked, and the saved reading showed up in Review My Vitals. The Review My Vitals screen
@@ -94,6 +94,7 @@ Like on CareConsole, **each answer is saved as the patient goes**; there's no ba
 
 ```
 src/server.js    HTTP server, static files, /api/config, /api/signin, /api/screen, /api/act, /api/signout
+src/share.js     npm run share: starts the companion plus a Cloudflare quick tunnel and prints the public link
 src/sessions.js  one CareConsole browser context per signed-in patient; idle sign-out
 src/screens.js   CareConsole page → screen; answer → actions on the page (uses careconsole-runner)
 src/fields.js    labels/units per vital field, reading checks

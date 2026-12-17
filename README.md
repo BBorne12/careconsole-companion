@@ -38,6 +38,36 @@ against the mock; nothing real is contacted.
 On Windows PowerShell, set the address with `$env:CARECONSOLE_BASE_URL = 'https://www.cc.1vision.va.gov'`
 before `npm start`.
 
+## Share it from your computer (quick demos)
+
+The quickest way to let others try it: the companion keeps running on your computer, and a free
+[Cloudflare quick tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/do-more-with-tunnels/trycloudflare/)
+gives it a public `https://….trycloudflare.com` link. No Cloudflare account, no server to rent, and
+CareConsole sees the traffic coming from your computer, as it does when you use it yourself.
+
+Install the tunnel tool once (Windows; on macOS `brew install cloudflared`):
+
+```powershell
+winget install --id Cloudflare.cloudflared
+```
+
+Then, in `careconsole-companion/`:
+
+```powershell
+npm run share -- --mock                                                        # mock CareConsole
+$env:CARECONSOLE_BASE_URL = 'https://www.cc.1vision.va.gov'; npm run share     # the real CareConsole
+```
+
+It prints **Share this link: https://….trycloudflare.com**. Send that to testers. Good to know:
+
+- The link works only while that window is running, and it's a **new link every time** you start it.
+  Ctrl+C stops sharing.
+- Your computer must stay on and awake while people use it.
+- Anyone with the link reaches the sign-in screen (there's no access code unless you set `ACCESS_CODE`).
+  Stop it when the demo is over.
+- Testers' passwords and readings pass through Cloudflare (encrypted) and are handled by the companion
+  on your computer. With the real CareConsole, their check-ins go into real records.
+
 ## Hosting it for testers
 
 Build the image and run it anywhere that runs containers, behind **HTTPS**:
