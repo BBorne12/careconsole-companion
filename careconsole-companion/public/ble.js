@@ -42,9 +42,12 @@ function watch(device) {
 let simulated = false; // the practice site uses a pretend monitor, so the flow can be tried without one
 // Tests can make the pretend monitor behave like Chrome without getDevices() (the default today).
 let simulatedNoGetDevices = false;
-export const useSimulator = (on, { noGetDevices = false } = {}) => {
+// ...or like a monitor that has forgotten this device (paired with something else since): it hangs up at once.
+let simulatedForgotten = false;
+export const useSimulator = (on, { noGetDevices = false, forgotten = false } = {}) => {
   simulated = !!on;
   simulatedNoGetDevices = !!noGetDevices;
+  simulatedForgotten = !!forgotten;
 };
 export const isSimulated = () => simulated;
 
@@ -260,8 +263,10 @@ async function collect(device, server, { quietMs, maxMs, signal, onFirst }) {
     }
   };
   let error = null;
+  let reached = false; // got as far as the monitor's blood pressure service (it accepted this device)
   try {
     const service = await withTimeout(server.getPrimaryService(BP_SERVICE), 20000, 'Finding the blood pressure service');
+    reached = true;
     note('blood pressure service found');
     // A&D's order: set the clock first, then turn on readings.
     await setClock(service);
@@ -285,8 +290,16 @@ async function collect(device, server, { quietMs, maxMs, signal, onFirst }) {
     ch.removeEventListener('characteristicvaluechanged', onValue);
     if (device.gatt.connected) await ch.stopNotifications().catch(() => {});
   }
-  return { got, error };
+  return { got, error, reached };
 }
+
+/**
+ * An A&D monitor only talks to the one phone or computer it last paired with. Any other (including this one,
+ * once the monitor has been paired with something else) is let in and dropped straight away, before the
+ * service can be found. A few of those in a row means re-pairing is needed; waiting longer won't help.
+ */
+const FORGOTTEN_AFTER = 4;
+const forgotten = () => Object.assign(new Error('forgotten'), { name: 'ForgottenError' });
 
 const remember = (device, pairedAt = Date.now()) => {
   live = device;
@@ -305,10 +318,15 @@ export async function pair({ onStatus = () => {}, signal } = {}) {
   onStatus('connecting');
   const server = await connect(device, { signal, until: Date.now() + 45000 });
   onStatus('bonding');
-  const { error } = await collect(device, server, { quietMs: 800, maxMs: 3000, signal });
+  const { error, reached } = await collect(device, server, { quietMs: 800, maxMs: 3000, signal });
   try { device.gatt.disconnect(); } catch { /* already gone */ }
   aborted(signal);
-  // Connected, and either finished or the monitor hung up (what it does once paired): it's paired.
+  // Dropped before the service could be found: the monitor didn't accept this device, so it isn't paired.
+  if (!reached) {
+    note('the monitor hung up before pairing finished');
+    throw error && !hungUp(error, device) ? error : forgotten();
+  }
+  // Found the service, then either finished or the monitor hung up (what it does once paired): it's paired.
   if (error && !hungUp(error, device)) throw error;
   note('paired');
   return remember(device);
@@ -318,23 +336,28 @@ export async function pair({ onStatus = () => {}, signal } = {}) {
  * Get a reading. Call it before the patient presses START: the monitor only connects for a short time once it
  * has a reading, so the page must already be listening. With a remembered monitor it starts listening at once;
  * otherwise it first opens the browser's list for the patient to pick the monitor (call from a tap).
- * onStatus: 'waiting' | 'choosing' | 'connecting' | 'receiving'
+ * onStatus: 'waiting' (press START now) | 'choosing' | 'connecting' | 'retrying' | 'receiving'
  * Resolves with the newest reading the monitor sent: { systolic, diastolic, pulse, takenAt, moved, cuffLoose, irregular }.
+ * Rejects with name 'ForgottenError' when the monitor keeps dropping this device (it needs pairing again).
  */
 export async function takeReading({ onStatus = () => {}, signal, listenMs = 4 * 60 * 1000 } = {}) {
   let device = await rememberedDevice();
-  if (!device) {
+  if (device) {
+    onStatus('waiting');
+    note('listening for the monitor');
+  } else {
     onStatus('choosing');
     device = await chooseDevice('reading');
     remember(device, saved.get()?.pairedAt ?? Date.now());
+    // Chosen from the list, so the patient has already pressed START (or the reading is done).
+    onStatus('connecting');
   }
-  onStatus('waiting');
-  note('listening for the monitor');
   const until = Date.now() + listenMs;
+  let drops = 0;
   for (;;) {
     const server = await connect(device, { signal, until });
     onStatus('connecting');
-    const { got, error } = await collect(device, server, { quietMs: 2500, maxMs: 30000, signal, onFirst: () => onStatus('receiving') });
+    const { got, error, reached } = await collect(device, server, { quietMs: 2500, maxMs: 30000, signal, onFirst: () => onStatus('receiving') });
     try { device.gatt.disconnect(); } catch { /* already gone */ }
     aborted(signal);
     // Stored readings come oldest first; the one just taken is the last.
@@ -344,9 +367,13 @@ export async function takeReading({ onStatus = () => {}, signal, listenMs = 4 * 
     }
     if (!error) throw new Error('no-reading');
     if (!hungUp(error, device) || Date.now() > until) throw error;
-    // It hung up before sending anything (it can connect briefly while still measuring): keep listening.
-    note('hung up before sending anything; listening again');
-    onStatus('waiting');
+    drops = reached ? 0 : drops + 1;
+    if (drops >= FORGOTTEN_AFTER) {
+      note(`dropped ${drops} times in a row before the service could be found: the monitor doesn't accept this device`);
+      throw forgotten();
+    }
+    note('hung up before sending anything; trying again');
+    onStatus('retrying');
     await sleep(1000);
   }
 }
@@ -390,6 +417,10 @@ function fakeDevice(mode) {
   const server = {
     get connected() { return connected; },
     async getPrimaryService() {
+      if (simulatedForgotten) {
+        await sleep(250);
+        if (!connected) throw new DOMException('GATT Server is disconnected. Cannot retrieve services. (Re)connect first with `device.gatt.connect`.', 'NetworkError');
+      }
       return { getCharacteristic: async (uuid) => (uuid === BP_MEASUREMENT ? ch : { writeValue: async () => {} }) };
     },
   };
@@ -400,8 +431,9 @@ function fakeDevice(mode) {
       get connected() { return connected; },
       async connect() {
         // Pretend the patient takes a reading: the monitor shows up a few seconds later.
-        await sleep(mode === 'pair' ? 900 : 3500);
+        await sleep(simulatedForgotten ? 300 : mode === 'pair' ? 900 : 3500);
         connected = true;
+        if (simulatedForgotten) setTimeout(() => (connected = false), 200);
         return server;
       },
       disconnect() { connected = false; },

@@ -756,15 +756,37 @@ await test('Bluetooth in the page (practice monitor): pair, take a reading, save
       ble.stopLog();
       return { seen, log, ok: r.systolic > 0 };
     });
-    // Picked from the list first, then listening before the patient presses START.
-    assert.deepEqual(first.seen.slice(0, 2), ['choosing', 'waiting']);
+    // Picked from the list (the patient has pressed START with it open), then straight to connecting.
+    assert.deepEqual(first.seen.slice(0, 2), ['choosing', 'connecting']);
     assert.ok(first.ok);
     const steps = first.log.map((l) => l.replace(/^\s*[\d.]+s\s+/, ''));
-    for (const want of ['getDevices: no (practice monitor)', 'opening the device list', 'listening for the monitor', 'connected', 'readings on; waiting for the monitor to send', 'done: 1 reading(s) received']) {
+    for (const want of ['getDevices: no (practice monitor)', 'opening the device list', 'connected', 'readings on; waiting for the monitor to send', 'done: 1 reading(s) received']) {
       assert.ok(steps.includes(want), `step log has "${want}":\n${first.log.join('\n')}`);
     }
     assert.ok(steps.some((s) => /^reading received \(16 bytes: 06 /.test(s)), 'raw bytes logged');
     assert.equal((await bleState()).listen, true, 'after the first reading, no list for the rest of the visit');
+
+    // A monitor that has since been paired with something else lets this device connect, then drops it at once.
+    // That stops after a few tries and says to pair again, and pairing doesn't count it as paired.
+    const lost = await page.evaluate(async () => {
+      const ble = await import(new URL('ble.js', document.baseURI).href);
+      ble.useSimulator(true, { noGetDevices: true, forgotten: true });
+      await ble.saved.clear(); // as at the start of a visit: the monitor is picked from the list
+      const seen = [];
+      const log = [];
+      ble.startLog((line) => log.push(line));
+      const started = Date.now();
+      const reading = await ble.takeReading({ onStatus: (s) => seen.push(s) }).then(() => 'resolved', (e) => e.name);
+      const pairing = await ble.pair().then(() => 'resolved', (e) => e.name);
+      ble.stopLog();
+      ble.useSimulator(true, { noGetDevices: true });
+      return { reading, pairing, seen, log, secs: (Date.now() - started) / 1000 };
+    });
+    assert.equal(lost.reading, 'ForgottenError', lost.log.join('\n'));
+    assert.equal(lost.pairing, 'ForgottenError', 'a monitor that hangs up at once is not paired');
+    assert.ok(lost.secs < 20, `gave up quickly (${lost.secs}s)`);
+    assert.ok(!lost.seen.includes('waiting'), `no "press START now" once the monitor is chosen: ${lost.seen}`);
+    assert.ok(lost.log.some((l) => /dropped 4 times in a row/.test(l)));
 
     // Account: the paired monitor, reminders, and install steps.
     await page.evaluate(() => document.querySelector('[data-tab=account]:not(.tabs *)')?.click() ?? document.querySelector('[data-tab=account]').click());

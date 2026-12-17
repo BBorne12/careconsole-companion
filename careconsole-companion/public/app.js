@@ -944,7 +944,15 @@ async function refreshMonitor(card, note = null) {
       h('button', { type: 'button', class: 'btn link', onclick: async () => { await ble.saved.clear(); refreshMonitor(card, 'Monitor removed from this device.'); } }, 'Forget monitor')));
 }
 
-function bleProblem(e) {
+const onWindows = () => /windows/i.test(navigator.userAgent);
+const removeOnWindows = () => (onWindows() ? ' On Windows, first remove it in Settings › Bluetooth & devices.' : '');
+
+function bleProblem(e, purpose = 'reading') {
+  if (e?.name === 'ForgottenError') {
+    return purpose === 'pair'
+      ? `The monitor hung up before pairing finished. Make sure “Pr” is flashing when you tap Find my monitor.${removeOnWindows()} Then try again.`
+      : `Your monitor connected but hung up straight away. That means it no longer recognizes this device, usually because it was paired with another phone or computer since (it only remembers one). Pair it again, then take your reading.${removeOnWindows()}`;
+  }
   if (e?.name === 'NotFoundError' && /cancel|chooser/i.test(e.message)) return 'No monitor was chosen. Make sure it’s showing “Pr” (or has just shown a reading), then try again.';
   if (e?.name === 'SecurityError' || e?.name === 'NotAllowedError') return 'This browser didn’t allow Bluetooth. Check that Bluetooth is allowed for this site and turned on.';
   if (e?.message === 'not-found') return 'Couldn’t reach the monitor. It only connects for a short time, so try again and keep it close by.';
@@ -953,15 +961,15 @@ function bleProblem(e) {
 }
 
 /** The message, plus the technical details in small print (to report if a monitor won't work). */
-function showBleProblem(status, e) {
+function showBleProblem(status, e, purpose) {
   console.warn('Bluetooth:', e);
-  status.textContent = bleProblem(e);
-  if (e?.name && !['not-found', 'no-reading'].includes(e.message)) {
+  status.textContent = bleProblem(e, purpose);
+  if (e?.name && e.name !== 'ForgottenError' && !['not-found', 'no-reading'].includes(e.message)) {
     status.append(h('small', { class: 'dlg-detail' }, `Details: ${e.name}${e.message ? `: ${e.message}` : ''}`));
   }
 }
 
-const windowsTip = () => (/windows/i.test(navigator.userAgent)
+const windowsTip = () => (onWindows()
   ? h('p', { class: 'dlg-note' }, 'On Windows: if the monitor doesn’t appear or won’t connect, pair it in ', b('Settings › Bluetooth & devices › Add device'), ' first (with “Pr” showing), then try again here.')
   : null);
 
@@ -1018,7 +1026,7 @@ function pairDialog(onPaired) {
     } catch (e) {
       if (e?.name === 'AbortError') return;
       status.className = 'dlg-status bad';
-      showBleProblem(status, e);
+      showBleProblem(status, e, 'pair');
       findBtn.disabled = false;
       findBtn.lastChild.textContent = 'Try again';
     }
@@ -1056,6 +1064,7 @@ async function readingDialog(onReading) {
     waiting: 'Waiting for your monitor… Press START now.',
     choosing: 'Choose your monitor in the list and tap Pair (this only connects)…',
     connecting: 'Monitor found. Getting your reading…',
+    retrying: 'The monitor hung up. Trying again…',
     receiving: 'Reading received…',
   };
   const run = async () => {
@@ -1071,7 +1080,13 @@ async function readingDialog(onReading) {
       if (e?.name === 'AbortError') return;
       status.className = 'dlg-status bad';
       showBleProblem(status, e);
-      if (getBtn) {
+      if (e?.name === 'ForgottenError') {
+        // Trying again won't help until it's paired again.
+        const again = h('button', { type: 'button', class: 'btn primary wide' }, svg(ICON.bluetooth), 'Pair my monitor again');
+        again.addEventListener('click', () => { d.close(); pairDialog(); });
+        if (getBtn) getBtn.replaceWith(again);
+        else status.after(again);
+      } else if (getBtn) {
         getBtn.disabled = false;
         getBtn.lastChild.textContent = 'Try again';
       } else {
