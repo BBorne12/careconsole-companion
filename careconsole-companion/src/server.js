@@ -25,6 +25,8 @@ const PUBLIC = {
   '/chart.js': ['chart.js', 'text/javascript; charset=utf-8'],
   '/config.js': ['config.js', 'text/javascript; charset=utf-8'],
   '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
+  '/logo.png': ['logo.png', 'image/png'],
+  ...Object.fromEntries([400, 500, 600, 700].map((w) => [`/fonts/poppins-latin-${w}-normal.woff2`, [`fonts/poppins-latin-${w}-normal.woff2`, 'font/woff2']])),
 };
 
 const PAGE_HEADERS = {

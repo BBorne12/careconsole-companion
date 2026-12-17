@@ -141,6 +141,16 @@ export async function act(cc, screen, p, body) {
       return cc.submit({}, 'btnNext'); // "Ok": CareConsole logs off and returns to its login page
 
     case 'done-today':
+      if (a === 'summary') {
+        // For the home screen's "latest readings": open Review My Vitals, read it, come straight back.
+        // Read-only, like the review itself.
+        need(screen.canReview);
+        await cc.submit({}, 'btnReviewMyVitals');
+        const page = cc.read();
+        const groups = page.onReadingsPage && page.readingsJson ? readingsFromJson(page.readingsJson) : null;
+        if (page.hasGoBack) await cc.submit({}, 'btnGoBack');
+        return { summary: { days: page.days, groups: groups ?? [] } };
+      }
       if (a === 'review') {
         need(screen.canReview);
         return cc.submit({}, 'btnReviewMyVitals');

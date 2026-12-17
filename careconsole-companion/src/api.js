@@ -168,8 +168,9 @@ export function createApi({ baseUrl, target, store, allowedOrigins = [], fetch =
             return json(409, { problems: ['CareConsole moved on from that step. Here is where it is now.'], screen: before.screen });
           }
 
+          let result;
           try {
-            await act(cc, before.screen, before.p, body);
+            result = await act(cc, before.screen, before.p, body);
           } catch (e) {
             if (!(e instanceof StepProblem) && !(e instanceof CareConsoleError)) throw e;
             log(`step not accepted (${before.screen.kind})`);
@@ -183,6 +184,11 @@ export function createApi({ baseUrl, target, store, allowedOrigins = [], fetch =
             return json(200, { screen: { kind: before.screen.kind === 'end' ? 'finished' : 'signed-out', id: null } });
           }
           // CareConsole re-shows the same page with its own messages when it refuses an answer.
+          const summary = before.screen.kind === 'done-today' && result?.summary ? result.summary : undefined;
+          if (summary) {
+            log(`summary read (→ ${after.screen.kind})`);
+            return json(200, { screen: after.screen, summary });
+          }
           if (after.screen.kind === before.screen.kind && after.screen.text === before.screen.text && !['vital-grid', 'readings'].includes(before.screen.kind)) {
             const errs = pageErrors(cc);
             if (errs.length) {

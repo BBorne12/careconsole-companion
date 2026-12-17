@@ -228,6 +228,27 @@ await test('Review My Vitals: readings from the page, day range, back', async ()
   await c.req('POST', '/api/signout', {});
 });
 
+await test('home summary: latest readings read from Review My Vitals, back on the check-in page, nothing saved', async () => {
+  submissions.length = 0;
+  const c = new Client();
+  const r = await c.signIn('s1');
+  assert.equal(r.screen.kind, 'done-today');
+  const s = await c.act({ action: 'summary' });
+  assert.equal(s.status, 200);
+  assert.equal(s.screen.kind, 'done-today'); // came straight back
+  assert.equal(s.summary.days, 7);
+  assert.deepEqual(s.summary.groups.find((g) => g.key === 'bloodPressure').readings[0].values.map((v) => v.value), ['121/79', '68']);
+  // The session is still usable from the page it came back to.
+  await c.act({ action: 'review' });
+  assert.equal(c.screen.kind, 'readings');
+  assert.equal(submissions.filter((x) => x.accepted).length, 0, 'reading the summary saves nothing');
+  // Only the check-in page has a summary.
+  await c.act({ action: 'go-back' });
+  await c.act({ action: 'another-vital' });
+  assert.equal((await c.act({ action: 'summary' })).status, 422);
+  await c.req('POST', '/api/signout', {});
+});
+
 await test('readings JSON: glucose meal note, steps, unknown groups shown as-is', async () => {
   const { readingsFromJson } = await import('../src/readings.js');
   const groups = readingsFromJson(JSON.stringify([
@@ -273,7 +294,7 @@ await test('the page itself: sign in and complete the session in a browser', asy
     await page.getByLabel('Password').fill('x');
     await page.getByRole('button', { name: 'Sign in' }).click();
     await page.getByRole('heading', { name: 'Today’s check-in' }).waitFor();
-    await page.getByRole('button', { name: 'Begin' }).click();
+    await page.getByRole('button', { name: 'Start check-in' }).click();
 
     for (let i = 0; i < 60; i++) {
       await page.waitForFunction(() => ![...document.querySelectorAll('button')].some((b) => b.disabled));
@@ -307,7 +328,7 @@ await test('the page itself: sign in and complete the session in a browser', asy
     await page.getByLabel('Username').fill('ui-user');
     await page.getByLabel('Password').fill('x');
     await page.getByRole('button', { name: 'Sign in' }).click();
-    await page.getByRole('button', { name: 'Review my readings' }).click();
+    await page.getByRole('button', { name: 'Readings', exact: true }).click();
     await page.getByRole('heading', { name: 'Your readings' }).waitFor();
     const bpCard = page.locator('.card.readings', { hasText: 'Blood pressure' });
     assert.match(await bpCard.innerText(), /118\/77 mmHg[\s\S]*Pulse 66 bpm/);
@@ -333,7 +354,13 @@ await test('trend charts: drawn from four weeks of readings, keyboard readout, t
     await page.getByLabel('Username').fill('history'); // mock-only demo patient with seeded readings
     await page.getByLabel('Password').fill('x');
     await page.getByRole('button', { name: 'Sign in' }).click();
-    await page.getByRole('button', { name: 'Review my readings' }).click();
+    // Home: a tile per vital with its latest value and a neutral comparison chip.
+    const tile = page.locator('.tile', { hasText: 'Blood pressure' });
+    await tile.waitFor();
+    assert.match(await tile.innerText(), /\d+\/\d+ mmHg[\s\S]*(vs last reading|Same as last reading)/);
+    assert.equal(await page.locator('.tile .spark').count() > 0, true);
+    await tile.click(); // opens Readings
+    await page.getByRole('heading', { name: 'Your readings' }).waitFor();
     await page.getByRole('button', { name: '28 days' }).click();
     await page.locator('.seg.on', { hasText: '28 days' }).waitFor();
 
@@ -413,7 +440,8 @@ await test('hosted layout: the page on another site (like GitHub Pages) uses the
       let body = readFileSync(new URL(`../public/${file}`, import.meta.url));
       // The real page allows https://*.supabase.co; here the API is on another localhost port.
       if (file === 'index.html') body = String(body).replace('https://*.supabase.co', apiOrigin);
-      res.writeHead(200, { 'content-type': file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : 'text/html' });
+      const types = { js: 'text/javascript', css: 'text/css', png: 'image/png', woff2: 'font/woff2' };
+      res.writeHead(200, { 'content-type': types[file.split('.').pop()] ?? 'text/html' });
       res.end(body);
     } catch {
       res.writeHead(404).end();
@@ -442,7 +470,7 @@ await test('hosted layout: the page on another site (like GitHub Pages) uses the
     await page.getByLabel('Username').fill('history');
     await page.getByLabel('Password').fill('x');
     await page.getByRole('button', { name: 'Sign in' }).click();
-    await page.getByRole('button', { name: 'Review my readings' }).click();
+    await page.getByRole('button', { name: 'Readings', exact: true }).click();
     await page.getByRole('heading', { name: 'Your readings' }).waitFor();
     // A reload keeps the session (token in this tab only) and picks up where CareConsole is.
     await page.reload();

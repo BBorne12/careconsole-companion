@@ -1,16 +1,32 @@
 // Sign in, then one screen per CareConsole step. Plain DOM, no framework.
 // The server describes each screen from the live CareConsole page; this file only draws it and sends
 // the answer back. The only thing kept in the browser is this tab's session token (sessionStorage, gone when
-// the tab closes); it lets the server open this patient's CareConsole session and nothing else.
+// the tab closes); it lets the server open this patient's CareConsole session and nothing else. Readings shown
+// on the home screen live in memory only.
+//
+// Layouts: "bare" (sign-in), "shell" (home / readings / add / account, with tab bar or sidebar) and
+// "focus" (each check-in step on its own, full screen). Tabs map onto CareConsole's own navigation:
+// Home = the check-in page, Readings = Review My Vitals, Add = Take Another Vital.
 
 import { mountChart, hasTrend } from './chart.js';
 
 const API = (window.CC_CONFIG?.apiBase || 'api').replace(/\/+$/, '');
 const TOKEN_KEY = 'ccc_token';
 const app = document.getElementById('app');
-const signOutBtn = document.getElementById('signout');
-let current = null; // current screen
+const toastEl = document.getElementById('toast');
+
+let current = null; // the CareConsole screen the patient is on
+let view = null; // 'account' when the Account tab is open (drawn here, CareConsole doesn't move)
 let busy = false;
+let summary = null; // { days, groups } for the home screen's latest readings
+let summaryStale = true;
+let inflight = null; // background summary load
+let pendingTile = null; // vital to open once the Add screen arrives
+let pendingFocus = null; // reading card to scroll to once Readings arrives
+let target = null;
+
+const ORDER = ['bloodPressure', 'glucose', 'weight', 'oxygen', 'temperature', 'peakFlow', 'steps', 'pain'];
+const QUICK = [['bloodPressure', 'Blood pressure'], ['weight', 'Weight'], ['glucose', 'Glucose'], ['oxygen', 'Oxygen']];
 
 // ---------------------------------------------------------------- helpers
 
@@ -23,9 +39,42 @@ function h(tag, attrs = {}, ...children) {
     else if (v === true) el.setAttribute(k, '');
     else el.setAttribute(k, v);
   }
-  for (const c of children.flat()) if (c !== null && c !== undefined && c !== false) el.append(c);
+  for (const c of children.flat(Infinity)) if (c !== null && c !== undefined && c !== false) el.append(c);
   return el;
 }
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+function svg(paths, cls = '') {
+  const s = document.createElementNS(SVG_NS, 'svg');
+  s.setAttribute('viewBox', '0 0 24 24');
+  s.setAttribute('aria-hidden', 'true');
+  if (cls) s.setAttribute('class', cls);
+  for (const d of [].concat(paths)) {
+    const p = document.createElementNS(SVG_NS, 'path');
+    p.setAttribute('d', d);
+    p.setAttribute('class', 'ic');
+    s.append(p);
+  }
+  return s;
+}
+const ICON = {
+  arrow: 'M5 12h14M13 6l6 6-6 6',
+  back: 'M15 5l-7 7 7 7',
+  check: 'M5 12.5l4.5 4.5L19 7.5',
+  clock: ['M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17z', 'M12 7.5V12l3 2'],
+  lock: ['M7 11V8a5 5 0 0 1 10 0v3', 'M6 11h12v9H6z'],
+  plus: 'M12 5v14M5 12h14',
+  chart: 'M4 19h16M6 15l4-5 3 3 5-7',
+  bloodPressure: ['M12 20s-7-4.5-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.5-7 10-7 10z', 'M8 11.5h2l1-2 2 4 1-2h2'],
+  glucose: 'M12 3.5s6 6.4 6 10.8a6 6 0 0 1-12 0c0-4.4 6-10.8 6-10.8z',
+  weight: ['M5 5h14a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z', 'M8.5 10a3.5 3.5 0 0 1 7 0', 'M12 10l1.6-1.6'],
+  oxygen: ['M8 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z', 'M15 14.5a1.5 1.5 0 0 1 3 0c0 1.2-3 2.3-3 3.5h3'],
+  temperature: ['M10 14V5a2 2 0 0 1 4 0v9a4 4 0 1 1-4 0z', 'M12 17v-6'],
+  peakFlow: ['M4 9h10a2.5 2.5 0 1 0-2.5-2.5', 'M4 13h14a2.5 2.5 0 1 1-2.5 2.5', 'M4 17h7'],
+  steps: ['M8 4c1.7 0 2.5 1.8 2.5 4S9.5 12 8 12 5.5 10 5.5 8 6.3 4 8 4z', 'M6 15h4', 'M16 9c1.7 0 2.5 1.8 2.5 4s-1 4-2.5 4-2.5-2-2.5-4 .8-4 2.5-4z', 'M14 20h4'],
+  pain: 'M13 3 6 13h5l-1 8 7-10h-5z',
+};
+const kcls = (key) => `k-${ORDER.includes(key) ? key : 'other'}`;
 
 const pad = (n) => String(n).padStart(2, '0');
 function localNow() {
@@ -33,10 +82,21 @@ function localNow() {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-function show(...nodes) {
-  app.replaceChildren(...nodes.filter(Boolean));
-  app.focus();
-  window.scrollTo(0, 0);
+/** CareConsole gives wall-clock time ("2026-12-16T14:35"); build it as local time so it isn't shifted. */
+function wall(when) {
+  const [d, t] = when.split('T');
+  const [y, m, day] = d.split('-').map(Number);
+  const [hh, mm] = t.split(':').map(Number);
+  return new Date(y, m - 1, day, hh, mm);
+}
+function whenLabel(when) {
+  const dt = wall(when);
+  const time = dt.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  const start = new Date();
+  start.setHours(0, 0, 0, 0);
+  const diff = Math.round((start - new Date(dt.getFullYear(), dt.getMonth(), dt.getDate())) / 86400000);
+  const day = diff === 0 ? 'Today' : diff === 1 ? 'Yesterday' : dt.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+  return { day, time, both: `${day}, ${time}` };
 }
 
 function problemBox(problems) {
@@ -48,21 +108,18 @@ function paragraphs(text) {
   return (text || '').split('\n').filter((l) => l.trim()).map((l) => h('p', {}, l.trim()));
 }
 
-function radioGroup(name, legend, options, value, onChange, cls = '') {
-  return h(
-    'fieldset',
-    { class: `choices ${cls}` },
-    h('legend', {}, legend),
-    options.map((opt) => {
-      const id = `${name}-${String(opt.value).replace(/\W+/g, '_')}`;
-      return h(
-        'span',
-        { class: 'choice' },
-        h('input', { type: 'radio', id, name, value: opt.value, checked: value === opt.value, required: true, onchange: () => onChange(opt.value) }),
-        h('label', { for: id }, opt.label),
-      );
-    }),
-  );
+function emergency() {
+  return h('p', { class: 'emergency' },
+    h('strong', {}, 'If you are experiencing an emergency, call 911. '),
+    'Your answers go to CareConsole, where your care team sees them. Your Care Coordinator may reach out based on your answers; this can take up to three days.');
+}
+
+let toastTimer;
+function toast(text) {
+  toastEl.textContent = text;
+  toastEl.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (toastEl.hidden = true), 3200);
 }
 
 const token = {
@@ -82,17 +139,76 @@ async function api(method, path, body) {
   return { status: res.status, ...data };
 }
 
-function setSignedIn(on) {
-  signOutBtn.hidden = !on;
+// ---------------------------------------------------------------- layout + tabs
+
+function paint(layout, nodes, { focusEl = null } = {}) {
+  document.body.dataset.layout = layout;
+  app.replaceChildren(...nodes.flat().filter(Boolean));
+  updateTabs();
+  window.scrollTo(0, 0);
+  (focusEl ?? app).focus({ preventScroll: true });
 }
+
+function activeTab() {
+  if (view === 'account') return 'account';
+  return { readings: 'readings', 'vital-grid': 'add' }[current?.kind] ?? 'home';
+}
+function tabAvailable(tab) {
+  const k = current?.kind;
+  if (tab === 'readings') return k === 'readings' || k === 'vital-grid' || (k === 'done-today' && current.canReview);
+  if (tab === 'add') return k === 'readings' || k === 'vital-grid' || k === 'done-today';
+  return true;
+}
+function updateTabs() {
+  const on = activeTab();
+  document.querySelectorAll('[data-tab]').forEach((b) => {
+    const tab = b.dataset.tab;
+    b.classList.toggle('on', tab === on);
+    b.classList.toggle('off', !tabAvailable(tab));
+    if (tab === on) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
+  });
+}
+
+async function goTab(tab) {
+  if (busy) return;
+  if (tab === 'account') {
+    view = 'account';
+    return draw();
+  }
+  if (!tabAvailable(tab)) {
+    return toast(current?.kind === 'start' ? 'Finish today’s check-in first. Then you can see your readings and add more.' : 'That isn’t available on this step.');
+  }
+  const wasAccount = view === 'account';
+  view = null;
+  const k = current?.kind;
+  if (tab === 'home') {
+    if ((k === 'readings' || k === 'vital-grid') && current.canGoBack) return send({ action: 'go-back' });
+    return draw();
+  }
+  if (tab === 'readings') {
+    if (k === 'readings') return wasAccount ? draw() : undefined;
+    if (k === 'vital-grid' && !(await send({ action: 'go-back' }))) return;
+    if (current.kind === 'done-today') return send({ action: 'review' }, null, 'Loading…');
+    return draw();
+  }
+  if (tab === 'add') {
+    if (k === 'vital-grid') return wasAccount ? draw() : undefined;
+    if (k === 'readings' && !(await send({ action: 'go-back' }))) return;
+    if (current.kind === 'done-today') return send({ action: 'another-vital' });
+    return draw();
+  }
+}
+document.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => goTab(b.dataset.tab)));
 
 // ---------------------------------------------------------------- sign in
 
 function renderSignIn(problems = [], intro = null) {
-  setSignedIn(false);
-  const form = h(
-    'form',
-    {
+  current = null;
+  view = null;
+  summary = null;
+  summaryStale = true;
+  const form = h('form', {
       onsubmit: async (e) => {
         e.preventDefault();
         const f = e.target;
@@ -106,161 +222,321 @@ function renderSignIn(problems = [], intro = null) {
         else renderSignIn(r.problems);
       },
     },
-    problemBox(problems),
-    intro ? h('p', { class: 'lead' }, intro) : null,
-    h('section', { class: 'card' },
-      h('h2', {}, 'Sign in'),
-      h('p', { class: 'muted' }, 'Use your CareConsole username and password. Your password is only used to sign you in to CareConsole and isn’t saved.'),
-      h('div', { class: 'field' }, h('label', { for: 'username' }, 'Username'),
-        h('input', { id: 'username', name: 'username', autocomplete: 'username', required: true })),
-      h('div', { class: 'field' }, h('label', { for: 'password' }, 'Password'),
-        h('input', { id: 'password', name: 'password', type: 'password', autocomplete: 'current-password', required: true })),
-      h('div', { class: 'actions' }, h('button', { type: 'submit', class: 'primary' }, 'Sign in'))),
+    h('div', { class: 'field' }, h('label', { for: 'username' }, 'Username'),
+      h('input', { id: 'username', name: 'username', class: 'input', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false', required: true })),
+    h('div', { class: 'field' }, h('label', { for: 'password' }, 'Password'),
+      h('input', { id: 'password', name: 'password', class: 'input', type: 'password', autocomplete: 'current-password', required: true })),
+    h('button', { type: 'submit', class: 'btn primary' }, 'Sign in'),
   );
-  show(form);
-  form.username.focus();
+  paint('bare', [
+    h('div', { class: 'auth' },
+      h('section', { class: 'auth-brand' },
+        h('img', { class: 'logo', src: 'logo.png', alt: '' }),
+        h('div', {},
+          h('h2', {}, 'Your daily check-in, in about two minutes.'),
+          h('p', {}, 'A faster, friendlier way to send your readings and answers to your care team.')),
+        h('div', { class: 'auth-points' }, h('span', {}, 'One question at a time'), h('span', {}, 'See your trends'), h('span', {}, 'Works on any screen'))),
+      h('section', { class: 'auth-main' },
+        h('img', { class: 'logo', src: 'logo.png', alt: 'CareConsole' }),
+        targetBadge(true),
+        h('h1', {}, 'Welcome back'),
+        h('p', { class: 'sub' }, 'Sign in with your CareConsole username and password.'),
+        intro ? h('p', { class: 'lead' }, intro) : null,
+        problemBox(problems),
+        form,
+        h('p', { class: 'fine' }, svg(ICON.lock), 'Your password is only used to sign you in to CareConsole and isn’t saved.'),
+        emergency())),
+  ], { focusEl: form.username });
+}
+
+function targetBadge(long) {
+  if (!target) return null;
+  const mock = target.kind === 'mock';
+  return h('span', { class: mock ? 'target mock' : 'target' },
+    mock ? (long ? 'Test mode · practice CareConsole' : 'Test mode') : long ? `CareConsole: ${target.host}` : 'Live CareConsole');
 }
 
 // ---------------------------------------------------------------- acting on a screen
 
+/** Send the patient's answer for the current screen. Resolves true when CareConsole moved on. */
 async function send(body, button, busyLabel = 'Saving…') {
-  if (busy) return;
+  if (busy) return false;
   busy = true;
-  app.querySelectorAll('button').forEach((b) => (b.disabled = true));
   app.classList.add('loading');
+  app.querySelectorAll('button').forEach((b) => (b.disabled = true));
   if (button) button.textContent = busyLabel;
+  if (inflight) await inflight; // a background summary is using the session; go right after it
   const r = await api('POST', '/act', { screenId: current.id, ...body })
     .catch(() => ({ status: 0, problems: ['Couldn’t reach this site. Check your connection.'] }));
   busy = false;
   app.classList.remove('loading');
-  if (r.status === 200) return renderScreen(r.screen);
-  if (r.signedOut) return renderSignIn(r.problems);
-  if (r.screen) return renderScreen(r.screen, r.problems, r.screen.id === current.id ? body : null);
-  renderScreen(current, r.problems, body);
+  if (r.status === 200) {
+    if (body.action === 'save') summaryStale = true;
+    renderScreen(r.screen);
+    return true;
+  }
+  if (r.signedOut) {
+    renderSignIn(r.problems);
+    return false;
+  }
+  if (r.screen) renderScreen(r.screen, r.problems, r.screen.id === current.id ? body : null);
+  else renderScreen(current, r.problems, body);
+  return false;
 }
 
-function progressLine(s) {
-  if (!s.progress) return null;
-  const { survey, surveyCount, question } = s.progress;
-  return h('p', { class: 'progress' }, `Part ${survey} of ${surveyCount}${question ? ` · Question ${question}` : ''}`);
+/** Home's latest readings: read in the background from Review My Vitals (read-only). */
+function loadSummary() {
+  if (inflight || current?.kind !== 'done-today' || !current.canReview || (summary && !summaryStale)) return;
+  inflight = (async () => {
+    const r = await api('POST', '/act', { screenId: current.id, action: 'summary' }).catch(() => null);
+    summaryStale = false;
+    if (r?.status === 200 && r.summary) summary = r.summary;
+    else summary = summary ?? { days: 7, groups: [], failed: true };
+    if (r?.screen) current = r.screen;
+    return r;
+  })().finally(() => {
+    inflight = null;
+  });
+  inflight.then((r) => {
+    if (busy) return; // a tap is already queued behind this load and will draw its own screen
+    if (r?.signedOut) return renderSignIn(r.problems);
+    if (view === null && current) draw();
+  });
 }
-
-// ---------------------------------------------------------------- screens
 
 function renderScreen(s, problems = [], previous = null) {
   current = s;
-  setSignedIn(!['finished', 'signed-out'].includes(s.kind));
-  const draw = RENDER[s.kind] ?? RENDER.unknown;
-  show(problemBox(problems), draw(s, previous));
+  if (s.kind === 'readings') {
+    summary = { days: s.days, groups: s.groups };
+    summaryStale = false;
+  }
+  view = null;
+  draw(problems, previous);
+  if (s.kind === 'vital-grid' && pendingTile) {
+    const tile = s.tiles.find((t) => t.key === pendingTile);
+    pendingTile = null;
+    if (tile) queueMicrotask(() => send({ action: 'tile', tileId: tile.id }, null, 'Opening…'));
+  }
+  if (s.kind === 'done-today') loadSummary();
 }
 
-const RENDER = {
-  start: (s) =>
-    h('section', { class: 'card' },
+const FOCUS = new Set(['info', 'choice', 'entry', 'end']);
+
+function draw(problems = [], previous = null) {
+  if (!current) return renderSignIn();
+  if (view === 'account') return paint('shell', [accountView()]);
+  const s = current;
+  if (s.kind === 'finished' || s.kind === 'signed-out') return paint('bare', [BARE[s.kind]()]);
+  if (FOCUS.has(s.kind)) {
+    const { nodes, focusEl } = FOCUS_RENDER[s.kind](s, problems, previous);
+    return paint('focus', [focusShell(s, nodes)], { focusEl });
+  }
+  const render = { readings: readingsView, 'vital-grid': addView }[s.kind] ?? homeView;
+  paint('shell', [problemBox(problems), render(s)]);
+  if (s.kind === 'readings' && pendingFocus) {
+    const card = document.getElementById(`g-${pendingFocus}`);
+    pendingFocus = null;
+    if (card) {
+      if (card.getBoundingClientRect().top > window.innerHeight * 0.45) card.scrollIntoView({ block: 'start' });
+      card.classList.add('flash');
+      setTimeout(() => card.classList.remove('flash'), 1400);
+    }
+  }
+}
+
+// ---------------------------------------------------------------- home
+
+function greeting() {
+  const hr = new Date().getHours();
+  return hr < 12 ? 'Good morning' : hr < 18 ? 'Good afternoon' : 'Good evening';
+}
+
+function homeView(s) {
+  const today = new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
+  const done = s.kind === 'done-today';
+  const groups = done && summary ? sortGroups(summary.groups.filter((g) => g.readings.length)) : [];
+
+  let hero;
+  if (s.kind === 'start') {
+    const first = paragraphs(s.text)[0]?.textContent ?? '';
+    hero = h('div', { class: 'hero' },
+      h('div', { class: 'k' }, 'Daily check-in'),
       h('h2', {}, 'Today’s check-in'),
-      paragraphs(s.text),
-      h('div', { class: 'actions' }, h('button', { type: 'button', class: 'primary', onclick: (e) => send({ action: 'next' }, e.target) }, s.nextLabel || 'Begin'))),
-
-  info: (s) =>
-    h('section', { class: 'card' },
-      progressLine(s),
-      paragraphs(s.text),
-      h('div', { class: 'actions' }, h('button', { type: 'button', class: 'primary', onclick: (e) => send({ action: 'next' }, e.target) }, 'Next'))),
-
-  choice: (s) => {
-    let chosen = null;
-    return h('form', { onsubmit: (e) => { e.preventDefault(); if (chosen) send({ action: 'answer', option: chosen }, e.submitter); } },
-      h('section', { class: 'card' },
-        progressLine(s),
-        radioGroup('answer', s.text, s.options.map((o) => ({ value: o, label: o })), null, (v) => (chosen = v), 'big'),
-        h('div', { class: 'actions' }, h('button', { type: 'submit', class: 'primary' }, 'Next'))));
-  },
-
-  entry: (s, previous) => entryForm(s, previous),
-
-  'done-today': (s) =>
-    h('section', { class: 'card' },
+      h('p', {}, first.length && first.length < 160 ? first : 'A few quick questions and your readings. Your care team sees it today.'),
+      h('div', { class: 'row' },
+        h('button', { type: 'button', class: 'btn white', onclick: (e) => send({ action: 'next' }, e.currentTarget, 'Starting…') },
+          'Start check-in', svg(ICON.arrow))));
+  } else if (done) {
+    hero = h('div', { class: 'hero' },
+      h('span', { class: 'done-badge' }, svg(ICON.check)),
+      h('div', { class: 'k' }, 'Daily check-in'),
       h('h2', {}, 'All done for today'),
-      h('p', { class: 'lead' }, s.text),
-      h('p', {}, 'You can still add another reading.'),
-      h('div', { class: 'actions' },
-        h('button', { type: 'button', class: 'primary', onclick: (e) => send({ action: 'another-vital' }, e.target) }, 'Add another reading'),
-        s.canReview ? h('button', { type: 'button', class: 'secondary', onclick: (e) => send({ action: 'review' }, e.target, 'Loading…') }, 'Review my readings') : null,
-        h('button', { type: 'button', class: 'secondary', onclick: signOut }, 'Sign out'))),
+      h('p', {}, 'Your care team can see today’s check-in. You can still add a reading any time.'),
+      h('div', { class: 'row' },
+        h('button', { type: 'button', class: 'btn white', onclick: () => goTab('add') }, svg(ICON.plus), 'Add a reading'),
+        s.canReview ? h('button', { type: 'button', class: 'btn ghost', onclick: () => goTab('readings') }, 'See readings') : null));
+  } else {
+    hero = h('div', { class: 'card empty-card' }, h('span', { class: 'ico' }, svg(ICON.clock)),
+      h('div', {}, h('strong', {}, 'Please continue on CareConsole. '),
+        'This step can’t be done on this site yet. Nothing on it was answered. CareConsole shows: ', h('em', {}, s.text || '')));
+  }
 
-  readings: (s) => readingsView(s),
+  let tiles;
+  if (done && s.canReview && !summary) {
+    tiles = h('div', { class: 'tiles', 'aria-busy': 'true', 'aria-label': 'Loading your latest readings' },
+      [0, 1, 2, 3].map(() => h('div', { class: 'card tile skeleton' })));
+  } else if (groups.length) {
+    tiles = h('div', { class: 'tiles' }, groups.map((g) => readingTile(g, summary.days)));
+  } else {
+    const msg = s.kind === 'start'
+      ? 'Your latest readings show up here once today’s check-in is done.'
+      : summary?.failed ? 'Your readings couldn’t be loaded just now.' : `No readings in the last ${summary?.days ?? 7} days.`;
+    tiles = h('div', { class: 'card empty-card' }, h('span', { class: 'ico' }, svg(ICON.chart)), h('span', {}, msg));
+  }
 
-  'vital-grid': (s) =>
-    h('section', { class: 'card' },
-      h('h2', {}, 'Add a reading'),
-      h('p', {}, s.text),
-      h('div', { class: 'tiles' }, s.tiles.map((t) => h('button', { type: 'button', class: 'tile', onclick: (e) => send({ action: 'tile', tileId: t.id }, e.target) }, t.label))),
-      s.canGoBack ? h('div', { class: 'actions' }, h('button', { type: 'button', class: 'secondary', onclick: (e) => send({ action: 'go-back' }, e.target) }, 'Done adding readings')) : null),
+  const recent = groups
+    .flatMap((g) => g.readings.slice(0, 3).map((r) => ({ g, r })))
+    .sort((a, b) => b.r.when.localeCompare(a.r.when))
+    .slice(0, 4);
 
-  end: (s) =>
-    h('section', { class: 'card done' },
-      h('h2', {}, 'Check-in complete'),
-      paragraphs(s.text),
-      h('div', { class: 'actions' }, h('button', { type: 'button', class: 'primary', onclick: (e) => send({ action: 'finish' }, e.target) }, 'Finish and sign out'))),
+  return h('div', {},
+    h('div', { class: 'greet' }, h('small', {}, today), h('h1', {}, greeting())),
+    h('div', { class: 'home-grid' },
+      h('div', { class: 'a-hero' }, hero),
+      h('div', { class: 'a-tiles' },
+        h('div', { class: 'sec' }, h('h2', {}, 'Latest readings'),
+          groups.length && s.canReview ? h('button', { type: 'button', class: 'link', onclick: () => goTab('readings') }, 'See all') : null),
+        tiles),
+      done
+        ? h('div', { class: 'a-quick' },
+            h('div', { class: 'sec' }, h('h2', {}, 'Add a reading')),
+            h('div', { class: 'quick' },
+              QUICK.map(([key, label]) => h('button', { type: 'button', class: kcls(key), onclick: () => { pendingTile = key; goTab('add'); } },
+                h('i', { 'aria-hidden': 'true' }, '+'), label)),
+              h('button', { type: 'button', onclick: () => goTab('add') }, h('i', { 'aria-hidden': 'true' }, '+'), 'More')))
+        : null,
+      recent.length
+        ? h('div', { class: 'a-act' },
+            h('div', { class: 'sec' }, h('h2', {}, 'Recent activity')),
+            h('div', { class: 'card act' }, recent.map(({ g, r }) =>
+              h('div', { class: `it ${kcls(g.key)}` },
+                h('span', { class: 'sq' }, h('span', { class: 'dot' })),
+                h('div', {}, h('b', {}, g.title), h('small', {}, whenLabel(r.when).both)),
+                h('span', { class: 'val' }, `${r.values[0].value}${r.values[0].unit ? ` ${r.values[0].unit}` : ''}`)))))
+        : null,
+      h('div', { class: 'a-foot' }, emergency())));
+}
 
-  finished: () =>
-    h('section', { class: 'card done' },
-      h('h2', {}, 'Saved'),
-      h('p', { class: 'lead' }, 'Today’s check-in is saved in CareConsole, and you’ve been signed out.'),
-      h('div', { class: 'actions' }, h('button', { type: 'button', class: 'secondary', onclick: () => renderSignIn() }, 'Sign in again'))),
+function sortGroups(groups) {
+  const rank = (g) => (ORDER.includes(g.key) ? ORDER.indexOf(g.key) : 99);
+  return [...groups].sort((a, b) => rank(a) - rank(b));
+}
 
-  'signed-out': () =>
-    h('section', { class: 'card' },
-      h('h2', {}, 'Signed out'),
-      h('p', {}, 'CareConsole signed you out.'),
-      h('div', { class: 'actions' }, h('button', { type: 'button', class: 'primary', onclick: () => renderSignIn() }, 'Sign in again'))),
+function readingTile(g, days) {
+  const latest = g.readings[0];
+  const cmp = compare(g);
+  const chip = cmp?.last ? deltaChip(cmp.last, 'vs last reading', 'Same as last reading', cmp.dec)
+    : cmp?.avg ? deltaChip(cmp.avg, `vs your ${days}-day average`, `At your ${days}-day average`, cmp.dec) : null;
+  return h('button', { type: 'button', class: `card tile ${kcls(g.key)}`, onclick: () => { pendingFocus = g.key; goTab('readings'); } },
+    h('span', { class: 'l' }, h('span', { class: 'dot' }), h('span', {}, g.title)),
+    h('span', { class: 'v' }, latest.values[0].value, latest.values[0].unit ? ' ' : '', latest.values[0].unit ? h('small', {}, latest.values[0].unit) : null),
+    chip ?? h('span', { class: 'when' }, whenLabel(latest.when).both),
+    cmp?.spark?.length > 1 ? spark(cmp.spark) : null,
+    chip ? h('span', { class: 'when' }, whenLabel(latest.when).both) : null);
+}
 
-  unknown: (s) =>
-    h('section', { class: 'card failed' },
-      h('h2', {}, 'Please continue on CareConsole'),
-      h('p', {}, 'This step can’t be done on this site yet. Nothing on it was answered. CareConsole shows:'),
-      h('blockquote', {}, paragraphs(s.text)),
-      h('div', { class: 'actions' }, h('button', { type: 'button', class: 'secondary', onclick: signOut }, 'Sign out'))),
-};
+/** Change from the previous reading and from the window's average, per line of the latest reading. */
+function compare(g) {
+  const lines = (g.chart?.lines ?? []).filter((l) => l.points.length);
+  if (!lines.length) return null;
+  const latestWhen = lines.map((l) => l.points.at(-1).when).sort().at(-1);
+  const use = lines.filter((l) => l.points.at(-1).when === latestWhen); // e.g. glucose: only the same meal timing
+  const dec = Math.max(...use.flatMap((l) => l.points.map((p) => (String(p.value).split('.')[1] ?? '').length)));
+  const last = use.map((l) => (l.points.length >= 2 ? l.points.at(-1).value - l.points.at(-2).value : null));
+  const avg = use.map((l) => {
+    if (l.points.length < 3) return null;
+    const mean = l.points.reduce((a, p) => a + p.value, 0) / l.points.length;
+    return l.points.at(-1).value - mean;
+  });
+  return {
+    dec: Math.min(dec, 2),
+    last: last.every((d) => d !== null) ? last : null,
+    avg: avg.every((d) => d !== null) ? avg : null,
+    spark: use[0].points.map((p) => p.value),
+  };
+}
+
+// Neutral on purpose: CareConsole doesn't tell us this patient's targets, so up/down is not good/bad.
+function deltaChip(deltas, suffix, same, dec) {
+  const round = (d) => Number(Math.abs(d).toFixed(dec));
+  if (deltas.every((d) => round(d) === 0)) return h('span', { class: 'chip' }, same);
+  const fmt = (d) => round(d).toLocaleString('en-US', { maximumFractionDigits: dec });
+  const arrow = (d) => [h('span', { class: 'ar', 'aria-hidden': 'true' }, d > 0 ? '▲' : d < 0 ? '▼' : '•'), h('span', { class: 'sr' }, d > 0 ? 'up ' : d < 0 ? 'down ' : 'no change ')];
+  const sameSign = deltas.every((d) => Math.sign(d) === Math.sign(deltas[0]) && round(d) !== 0);
+  const parts = sameSign
+    ? [arrow(deltas[0]), deltas.map(fmt).join('/')]
+    : deltas.flatMap((d, i) => [i ? ' / ' : '', arrow(d), fmt(d)]);
+  return h('span', { class: 'chip' }, parts, ` ${suffix}`);
+}
+
+function spark(values) {
+  const lo = Math.min(...values);
+  const hi = Math.max(...values);
+  const W = 130;
+  const H = 26;
+  const pts = values.map((v, i) => [(i / (values.length - 1)) * (W - 4) + 2, hi === lo ? H / 2 : H - 3 - ((v - lo) / (hi - lo)) * (H - 6)]);
+  const s = document.createElementNS(SVG_NS, 'svg');
+  s.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  s.setAttribute('preserveAspectRatio', 'none');
+  s.setAttribute('class', 'spark');
+  s.setAttribute('aria-hidden', 'true');
+  const p = document.createElementNS(SVG_NS, 'path');
+  p.setAttribute('d', pts.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)}`).join(''));
+  s.append(p);
+  return s;
+}
 
 // ---------------------------------------------------------------- Review My Vitals (read-only)
 
-const DAY = { weekday: 'short', month: 'short', day: 'numeric' };
-function whenLabel(when) {
-  // CareConsole gives wall-clock time ("2026-12-16T14:35"); build it as local time so it isn't shifted.
-  const [d, t] = when.split('T');
-  const [y, m, day] = d.split('-').map(Number);
-  const [hh, mm] = t.split(':').map(Number);
-  const dt = new Date(y, m - 1, day, hh, mm);
-  return { day: dt.toLocaleDateString(undefined, DAY), time: dt.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) };
-}
-
 function readingsView(s) {
-  const withData = s.groups.filter((g) => g.readings.length);
+  const withData = sortGroups(s.groups.filter((g) => g.readings.length));
   const empty = s.groups.filter((g) => !g.readings.length);
-  return h('section', {},
-    h('div', { class: 'card' },
-      h('h2', {}, 'Your readings'),
+  return h('div', {},
+    h('div', { class: 'page-head' },
+      s.canGoBack ? h('button', { type: 'button', class: 'back', 'aria-label': 'Back', onclick: () => goTab('home') }, svg(ICON.back)) : null,
+      h('h1', {}, 'Your readings'),
       h('div', { class: 'segmented', role: 'group', 'aria-label': 'Show readings from the last' },
         s.dayOptions.map((d) => h('button', {
           type: 'button',
           class: d === s.days ? 'seg on' : 'seg',
           'aria-pressed': d === s.days ? 'true' : 'false',
-          onclick: (e) => d !== s.days && send({ action: 'days', days: d }, e.target, '…'),
-        }, `${d} days`))),
-      withData.length ? null : h('p', { class: 'muted' }, `No readings in the last ${s.days} days.`)),
-    withData.map((g) => {
-      const card = h('div', { class: 'card readings' },
-        h('h3', {}, g.title, h('span', { class: 'count' }, `${g.readings.length} reading${g.readings.length > 1 ? 's' : ''}`)));
-      const trend = hasTrend(g.chart);
-      if (trend) mountChart(card, g.chart, s.days, { title: g.title });
-      const table = readingsTable(g);
-      // With a chart, the full list is one tap away; it stays the table view for every value.
-      card.append(trend ? h('details', { class: 'all' }, h('summary', {}, `All readings (${g.readings.length})`), table) : table);
-      return card;
-    }),
-    empty.length ? h('p', { class: 'muted' }, `Nothing in the last ${s.days} days for: ${empty.map((g) => g.title).join(', ')}.`) : null,
-    s.canGoBack ? h('div', { class: 'actions' }, h('button', { type: 'button', class: 'secondary', onclick: (e) => send({ action: 'go-back' }, e.target, '…') }, 'Back')) : null);
+          onclick: (e) => d !== s.days && send({ action: 'days', days: d }, e.currentTarget, '…'),
+        }, `${d} days`)))),
+    withData.length ? null : h('p', { class: 'muted nothing' }, `No readings in the last ${s.days} days.`),
+    h('div', { class: 'rgrid' }, withData.map((g) => readingCard(g, s.days))),
+    empty.length ? h('p', { class: 'muted nothing' }, `Nothing in the last ${s.days} days for: ${empty.map((g) => g.title).join(', ')}.`) : null);
+}
+
+function readingCard(g, days) {
+  const latest = g.readings[0];
+  const [main, ...rest] = latest.values;
+  const cmp = compare(g);
+  const card = h('div', { class: `card readings ${kcls(g.key)}`, id: `g-${g.key ?? 'other'}` },
+    h('h3', {}, h('span', { class: 'dot' }), g.title, h('span', { class: 'count' }, `${g.readings.length} reading${g.readings.length > 1 ? 's' : ''}`)),
+    h('div', { class: 'big' }, main.value, main.unit ? ' ' : '', main.unit ? h('small', {}, main.unit) : null),
+    h('div', { class: 'big-sub' },
+      [...rest.map((v) => `${v.label} ${v.value}${v.unit ? ` ${v.unit}` : ''}`), latest.note, whenLabel(latest.when).both].filter(Boolean).join(' · ')),
+    cmp && (cmp.last || cmp.avg)
+      ? h('div', { class: 'chips' },
+          cmp.last ? deltaChip(cmp.last, 'vs last reading', 'Same as last reading', cmp.dec) : null,
+          cmp.avg ? deltaChip(cmp.avg, `vs your ${days}-day average`, `At your ${days}-day average`, cmp.dec) : null)
+      : null);
+  const trend = hasTrend(g.chart);
+  if (trend) mountChart(card, g.chart, days, { title: g.title });
+  const table = readingsTable(g);
+  // With a chart, the full list is one tap away; it stays the table view for every value.
+  card.append(trend || g.readings.length > 3 ? h('details', { class: 'all' }, h('summary', {}, `All readings (${g.readings.length})`), table) : table);
+  return card;
 }
 
 function readingsTable(g) {
@@ -274,13 +550,121 @@ function readingsTable(g) {
           // Name a value only when the card title doesn't already say what it is ("Pulse 70 bpm", "FEV1 3.2 L").
           r.values.map((v, i) => h('span', { class: i ? 'val sub' : 'val' },
             v.label !== g.title ? `${v.label} ` : '', h('strong', {}, v.value), v.unit ? ` ${v.unit}` : '')),
-          r.note ? h('span', { class: 'muted note' }, r.note) : null));
+          r.note ? h('span', { class: 'note' }, r.note) : null));
     })));
 }
 
+// ---------------------------------------------------------------- add a reading
+
+function addView(s) {
+  return h('div', {},
+    h('div', { class: 'page-head' },
+      s.canGoBack ? h('button', { type: 'button', class: 'back', 'aria-label': 'Back', onclick: () => goTab('home') }, svg(ICON.back)) : null,
+      h('h1', {}, 'Add a reading')),
+    h('p', { class: 'page-intro' }, s.text, ' It goes straight to CareConsole.'),
+    h('div', { class: 'vgrid' }, sortGroups(s.tiles).map((t) =>
+      h('button', { type: 'button', class: `card vtile ${kcls(t.key)}`, onclick: (e) => send({ action: 'tile', tileId: t.id }, null) },
+        h('span', { class: 'sq' }, svg(ICON[t.key] ?? ICON.plus)), t.label))),
+    h('div', { class: 'a-foot' }, emergency()));
+}
+
+// ---------------------------------------------------------------- account
+
+function accountView() {
+  const mock = target?.kind === 'mock';
+  return h('div', {},
+    h('div', { class: 'page-head' }, h('h1', {}, 'Account')),
+    h('div', { class: 'acct' },
+      h('div', { class: 'card' },
+        h('h2', {}, 'Signed in'),
+        h('p', {}, mock ? 'You’re using a practice CareConsole. Nothing here reaches a real care team.' : `You’re signed in to CareConsole at ${target?.host ?? 'CareConsole'}.`),
+        h('button', { type: 'button', class: 'btn secondary', onclick: signOut }, 'Sign out')),
+      h('div', { class: 'card' },
+        h('h2', {}, 'About this site'),
+        h('p', {}, 'This is a new design for CareConsole’s daily check-in. Everything you enter is sent through CareConsole’s own pages, exactly as if you had entered it there.'),
+        h('p', {}, 'Nothing about you is stored here. Closing this tab or signing out ends the session.')),
+      h('div', { class: 'card' }, h('h2', {}, 'Need help now?'), emergency())));
+}
+
+// ---------------------------------------------------------------- check-in steps (focus layout)
+
+function focusShell(s, nodes) {
+  const prog = s.progress;
+  return h('div', { class: 'fz' },
+    h('div', { class: 'fz-bar' },
+      h('img', { class: 'logo', src: 'logo.png', alt: 'CareConsole' }),
+      s.kind === 'end' ? null : h('button', { type: 'button', class: 'exit', onclick: signOut }, 'Sign out')),
+    prog?.surveyCount
+      ? h('div', { class: 'fz-prog', role: 'progressbar', 'aria-label': 'Check-in progress', 'aria-valuemin': '0', 'aria-valuemax': String(prog.surveyCount), 'aria-valuenow': String(prog.survey - 1) },
+          Array.from({ length: prog.surveyCount }, (_, i) => h('i', { class: s.kind === 'end' || i < prog.survey - 1 ? 'on' : i === prog.survey - 1 ? 'half' : '' })))
+      : h('div', { class: 'fz-prog' }),
+    h('div', { class: 'fz-body' }, nodes));
+}
+
+function progressLabel(s) {
+  if (!s.progress) return null;
+  const { survey, surveyCount, question } = s.progress;
+  return h('small', {}, `Part ${survey} of ${surveyCount}${question ? ` · Question ${question}` : ''}`);
+}
+
+function question(s, title, more = []) {
+  return h('div', { class: 'fz-q' }, progressLabel(s), h('h1', {}, title), more);
+}
+
+function foot(primaryLabel, { back = null, type = 'submit', onclick = null } = {}) {
+  return h('div', { class: 'fz-foot' },
+    back ? h('button', { type: 'button', class: 'back-btn', 'aria-label': 'Back', onclick: back }, svg(ICON.back)) : null,
+    h('button', { type, class: 'next primary', onclick }, primaryLabel, svg(ICON.arrow)),
+    h('span', { class: 'hint', 'aria-hidden': 'true' }, 'Press ', h('kbd', {}, 'Enter ↵')));
+}
+
+/** Short CareConsole text becomes the big question; long text stays readable as paragraphs. */
+function splitText(text, fallback) {
+  const lines = (text || '').split('\n').map((l) => l.trim()).filter(Boolean);
+  if (lines.length && lines[0].length <= 120) return { title: lines[0], rest: lines.slice(1) };
+  return { title: fallback, rest: lines };
+}
+
+const FOCUS_RENDER = {
+  info: (s, problems) => {
+    const { title, rest } = splitText(s.text, 'A quick note');
+    const form = h('form', { class: 'fz-form', onsubmit: (e) => { e.preventDefault(); send({ action: 'next' }, e.submitter); } },
+      question(s, title, rest.map((l) => h('p', {}, l))), problemBox(problems), foot('Next'));
+    return { nodes: [form], focusEl: form.querySelector('.next') };
+  },
+
+  choice: (s, problems) => {
+    let chosen = null;
+    const fs = h('fieldset', { class: 'big' }, h('legend', {}, s.text),
+      h('div', { class: 'answers' }, s.options.map((o, i) => {
+        const id = `answer-${i}`;
+        return h('span', { class: 'choice' },
+          h('input', { type: 'radio', id, name: 'answer', value: o, required: true, onchange: () => (chosen = o) }),
+          h('label', { for: id }, o));
+      })));
+    const form = h('form', { onsubmit: (e) => { e.preventDefault(); if (chosen) send({ action: 'answer', option: chosen }, e.submitter); } },
+      question(s, s.text), problemBox(problems), fs, foot('Next'));
+    return { nodes: [form], focusEl: null };
+  },
+
+  entry: (s, problems, previous) => entryForm(s, problems, previous),
+
+  end: (s) => {
+    const form = h('form', { onsubmit: (e) => { e.preventDefault(); send({ action: 'finish' }, e.submitter, 'Finishing…'); } },
+      h('div', { class: 'fz-q' },
+        h('div', { class: 'fz-hero-ico' }, svg(ICON.check)),
+        h('h1', {}, 'Check-in complete'),
+        // CareConsole's own "click the OK button" line would contradict the button here.
+        paragraphs((s.text || '').split('\n').filter((l) => !/click the OK button/i.test(l)).join('\n'))),
+      h('p', { class: 'fz-note' }, 'Finishing saves today’s check-in in CareConsole and signs you out.'),
+      foot('Finish and sign out'));
+    return { nodes: [form], focusEl: form.querySelector('.next') };
+  },
+};
+
 // ---------------------------------------------------------------- entry pages
 
-function entryForm(s, previous) {
+function entryForm(s, problems, previous) {
   const v = s.vital;
   const blank = () => {
     const r = {};
@@ -294,43 +678,60 @@ function entryForm(s, previous) {
     ? previous.readings.map((r) => ({ ...blank(), ...Object.fromEntries(Object.entries(r).map(([k, x]) => [k, x ?? ''])) }))
     : [blank()];
 
-  const list = h('div');
-  const addBtn = h('button', { type: 'button', class: 'secondary', onclick: () => { readings.push(blank()); draw(); } }, '+ Add another reading');
+  const list = h('div', { class: 'entry-list' });
+  const addBtn = h('button', { type: 'button', class: 'add-another', onclick: () => { readings.push(blank()); drawList(); list.querySelector('.reading-block:last-child input[type=number]')?.focus(); } },
+    svg(ICON.plus), 'Add another reading');
 
-  function draw() {
+  function drawList() {
     list.replaceChildren(...readings.map((r, i) => readingBlock(r, i)));
     addBtn.hidden = !(v.dated && readings.length < v.maxReadings);
   }
 
   function readingBlock(r, i) {
-    return h('div', { class: 'reading' },
+    return h('div', { class: 'reading-block' },
       readings.length > 1
         ? h('div', { class: 'reading-head' }, h('span', {}, `Reading ${i + 1}`),
-            h('button', { type: 'button', class: 'link', onclick: () => { readings.splice(i, 1); draw(); } }, 'Remove'))
+            h('button', { type: 'button', onclick: () => { readings.splice(i, 1); drawList(); } }, 'Remove'))
         : null,
+      h('div', { class: 'nums' }, v.fields.map((f) => {
+        const id = `${f.name}-${i}`;
+        // "Systolic (top number)" → "Systolic" with "top number" as a small second line.
+        const [, name, hint] = f.label.match(/^(.*?)\s*\((.+)\)\s*$/) ?? [null, f.label, null];
+        return h('div', { class: 'num', onclick: (e) => e.currentTarget.querySelector('input').focus() },
+          h('span', { class: 'num-top' },
+            h('label', { for: id }, name, hint ? h('span', { class: 'hint' }, ` ${hint}`) : null),
+            f.unit ? h('span', { class: 'u', 'aria-hidden': 'true' }, f.unit) : null),
+          h('span', { class: 'row' },
+            h('input', {
+              id,
+              type: 'number',
+              inputmode: f.int ? 'numeric' : 'decimal',
+              min: f.min, max: f.max, step: f.step,
+              placeholder: '–',
+              required: true,
+              value: r[f.name],
+              'aria-describedby': f.unit ? `${id}-u` : null,
+              oninput: (e) => (r[f.name] = e.target.value),
+            }),
+            f.unit ? h('span', { class: 'sr', id: `${id}-u` }, f.unit) : null));
+      })),
       v.dated
-        ? h('div', { class: 'field' }, h('label', { for: `takenAt-${i}` }, 'Taken at'),
+        ? h('div', { class: 'when-row' }, svg(ICON.clock), h('label', { for: `takenAt-${i}` }, 'Taken at'),
             h('input', { id: `takenAt-${i}`, type: 'datetime-local', required: true, min: v.earliest, max: localNow(), value: r.takenAt, oninput: (e) => (r.takenAt = e.target.value) }))
         : null,
-      h('div', { class: 'fields' }, v.fields.map((f) =>
-        h('div', { class: 'field' },
-          h('label', { for: `${f.name}-${i}` }, f.label, h('span', { class: 'unit' }, f.unit)),
-          h('input', {
-            id: `${f.name}-${i}`,
-            type: 'number',
-            inputmode: f.int ? 'numeric' : 'decimal',
-            min: f.min, max: f.max, step: f.step,
-            required: true,
-            value: r[f.name],
-            oninput: (e) => (r[f.name] = e.target.value),
-          })))),
       v.meal
-        ? radioGroup(`meal-${i}`, 'Taken', [{ value: 'before', label: 'Before a meal' }, { value: 'after', label: 'After a meal' }], r.meal, (m) => (r.meal = m))
+        ? h('fieldset', { class: 'meal' }, h('legend', {}, 'Taken'),
+            [['before', 'Before a meal'], ['after', 'After a meal']].map(([value, label]) => {
+              const id = `meal-${i}-${value}`;
+              return h('span', { class: 'choice' },
+                h('input', { type: 'radio', id, name: `meal-${i}`, value, checked: r.meal === value, required: true, onchange: () => (r.meal = value) }),
+                h('label', { for: id }, label));
+            }))
         : null);
   }
 
-  draw();
-  return h('form', {
+  drawList();
+  const form = h('form', {
       onsubmit: (e) => {
         e.preventDefault();
         if (!e.target.reportValidity()) return;
@@ -344,35 +745,65 @@ function entryForm(s, previous) {
         send({ action: 'save', readings: out }, e.submitter);
       },
     },
-    h('section', { class: 'card' },
-      progressLine(s),
-      h('h2', {}, v.title),
-      s.text ? h('p', {}, s.text) : null,
-      list,
-      addBtn,
-      h('div', { class: 'actions' },
-        h('button', { type: 'submit', class: 'primary' }, s.extra ? 'Save reading' : 'Save and continue'),
-        s.canGoBack ? h('button', { type: 'button', class: 'secondary', onclick: (e) => send({ action: 'back' }, e.target) }, 'Back') : null)));
+    question(s, s.text || `Enter your ${v.title.toLowerCase()}`),
+    problemBox(problems),
+    list,
+    addBtn,
+    foot(s.extra ? 'Save reading' : 'Save and continue', { back: s.canGoBack ? () => send({ action: 'back' }, null) : null }));
+  const firstEmpty = [...form.querySelectorAll('input[type=number]')].find((i) => !i.value);
+  return { nodes: [form], focusEl: firstEmpty ?? null };
 }
+
+// ---------------------------------------------------------------- bare pages
+
+function bareCard(title, lead, button) {
+  return h('div', { class: 'auth' },
+    h('section', { class: 'auth-brand' },
+      h('img', { class: 'logo', src: 'logo.png', alt: '' }),
+      h('div', {}, h('h2', {}, 'Thanks for checking in.'), h('p', {}, 'Your care team sees your answers in CareConsole.')),
+      h('div')),
+    h('section', { class: 'auth-main' },
+      h('img', { class: 'logo', src: 'logo.png', alt: 'CareConsole' }),
+      title === 'Saved' ? h('span', { class: 'done-ico' }, svg(ICON.check)) : null,
+      h('h1', {}, title),
+      h('p', { class: 'sub' }, lead),
+      button,
+      emergency()));
+}
+
+const BARE = {
+  finished: () => bareCard('Saved', 'Today’s check-in is saved in CareConsole, and you’ve been signed out.',
+    h('button', { type: 'button', class: 'btn primary', onclick: () => renderSignIn() }, 'Sign in again')),
+  'signed-out': () => bareCard('Signed out', 'CareConsole signed you out.',
+    h('button', { type: 'button', class: 'btn primary', onclick: () => renderSignIn() }, 'Sign in again')),
+};
 
 // ---------------------------------------------------------------- sign out + start
 
 async function signOut() {
+  if (inflight) await inflight;
   await api('POST', '/signout', {}).catch(() => {});
   token.clear();
   renderSignIn([], 'You’re signed out.');
 }
-signOutBtn.addEventListener('click', signOut);
+document.getElementById('signout').addEventListener('click', signOut);
 
 (async () => {
-  const config = await (await fetch(API + '/config')).json();
-  const t = document.getElementById('target');
-  t.hidden = false;
-  t.textContent = config.target.kind === 'mock' ? 'TEST MODE · mock CareConsole' : `CareConsole: ${config.target.host}`;
-  t.classList.toggle('mock', config.target.kind === 'mock');
-
+  try {
+    const config = await (await fetch(API + '/config')).json();
+    target = config.target;
+    for (const [id, long] of [['target', true], ['target-m', false]]) {
+      const el = document.getElementById(id);
+      const badge = targetBadge(long);
+      el.className = badge.className;
+      el.textContent = badge.textContent;
+      el.hidden = false;
+    }
+  } catch {
+    // The sign-in form still works; the badge just stays hidden.
+  }
   // Already signed in (e.g. after a page reload)? Pick up where CareConsole is.
-  const r = await api('GET', '/screen');
+  const r = token.get() ? await api('GET', '/screen').catch(() => ({ status: 0 })) : { status: 401 };
   if (r.status === 200) renderScreen(r.screen);
   else renderSignIn();
 })();
