@@ -151,14 +151,18 @@ export async function act(cc, screen, p, body) {
         // For the streak, when there's no saved record to carry it: the days with readings in the last 28
         // days (the longest range CareConsole offers). Still read-only.
         let readingDays = null;
+        const raw = groups ? [page.readingsJson] : []; // for the patient record (src/record.js)
         if (body.month && groups && page.dayOptions?.includes(28) && page.days !== 28) {
           await cc.submit({}, 'btDays28');
           const month = cc.read();
           const monthGroups = month.onReadingsPage && month.readingsJson ? readingsFromJson(month.readingsJson) : null;
-          if (monthGroups) readingDays = monthGroups.flatMap((g) => g.readings.map((r) => r.when.slice(0, 10)));
+          if (monthGroups) {
+            readingDays = monthGroups.flatMap((g) => g.readings.map((r) => r.when.slice(0, 10)));
+            raw.push(month.readingsJson);
+          }
         }
         if (cc.read().hasGoBack) await cc.submit({}, 'btnGoBack');
-        return { summary: { days: page.days, groups: groups ?? [] }, readingDays };
+        return { summary: { days: page.days, groups: groups ?? [] }, readingDays, readingsJson: raw };
       }
       if (a === 'review') {
         need(screen.canReview);

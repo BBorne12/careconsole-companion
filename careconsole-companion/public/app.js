@@ -29,6 +29,8 @@ let target = null;
 let streak = null; // the check-in streak (counted by the server; see src/streak.js)
 let streakLoading = null;
 let celebrate = false; // today's check-in was just finished: the "Saved" page celebrates the streak
+let recap = null; // the summary of the check-in just finished: { loading } | { summary, important, by } | { failed }
+let recapEl = null; // its card on the "Saved" page, redrawn when the summary arrives
 
 const ORDER = ['bloodPressure', 'glucose', 'weight', 'oxygen', 'temperature', 'peakFlow', 'steps', 'pain'];
 const QUICK = [['bloodPressure', 'Blood pressure'], ['weight', 'Weight'], ['glucose', 'Glucose'], ['oxygen', 'Oxygen']];
@@ -222,6 +224,7 @@ function renderSignIn(problems = [], intro = null) {
   summaryStale = true;
   streak = null;
   celebrate = false;
+  recap = null;
   const form = h('form', {
       onsubmit: async (e) => {
         e.preventDefault();
@@ -292,6 +295,7 @@ async function send(body, button, busyLabel = 'Saving…') {
       streak = r.streak;
       celebrate = body.action === 'finish' && r.screen?.kind === 'finished';
     }
+    if (r.recap === 'pending') loadRecap(); // the check-in just finished: ask for its summary
     renderScreen(r.screen);
     return true;
   }
@@ -302,6 +306,34 @@ async function send(body, button, busyLabel = 'Saving…') {
   if (r.screen) renderScreen(r.screen, r.problems, r.screen.id === current.id ? body : null);
   else renderScreen(current, r.problems, body);
   return false;
+}
+
+/** The short summary of the check-in just finished (written on the server; see src/recap.js). */
+function loadRecap() {
+  recap = { loading: true };
+  api('POST', '/recap', {})
+    .then((r) => (recap = r?.status === 200 && r.recap?.summary ? r.recap : { failed: true }))
+    .catch(() => (recap = { failed: true }))
+    .finally(() => {
+      if (recapEl?.isConnected) recapEl.replaceWith(recapCard());
+    });
+}
+
+function recapCard() {
+  const r = recap;
+  if (!r || r.failed) return (recapEl = h('div', { hidden: true }));
+  recapEl = h('section', { class: 'recap', 'aria-live': 'polite', 'aria-busy': r.loading ? 'true' : 'false' },
+    h('h2', {}, 'Your check-in summary'),
+    r.loading
+      ? h('p', { class: 'recap-wait' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), 'Writing your summary…')
+      : [
+          h('p', { class: 'recap-text' }, r.summary),
+          r.important ? h('p', { class: 'recap-important' }, svg(ICON.bell), h('span', {}, r.important)) : null,
+          h('p', { class: 'recap-note' }, r.by === 'ai'
+            ? 'Written automatically from today’s answers and readings, compared with your earlier check-ins. It isn’t medical advice. Your care team reviews your check-in.'
+            : 'Your care team reviews your check-in.'),
+        ]);
+  return recapEl;
 }
 
 /** Home's latest readings: read in the background from Review My Vitals (read-only). */
@@ -1343,7 +1375,7 @@ function monitorTime(t, earliest) {
 
 // ---------------------------------------------------------------- bare pages
 
-function bareCard(title, lead, button, extra = null) {
+function bareCard(title, lead, button, extra = null, below = null) {
   return h('div', { class: 'auth' },
     h('section', { class: 'auth-brand' },
       h('img', { class: 'logo', src: 'logo.png', alt: '' }),
@@ -1355,6 +1387,7 @@ function bareCard(title, lead, button, extra = null) {
       extra,
       h('h1', {}, title),
       h('p', { class: 'sub' }, lead),
+      below,
       button,
       emergency()));
 }
@@ -1362,7 +1395,8 @@ function bareCard(title, lead, button, extra = null) {
 const BARE = {
   finished: () => bareCard('Saved', 'Today’s check-in is saved in CareConsole, and you’ve been signed out.',
     h('button', { type: 'button', class: 'btn primary', onclick: () => renderSignIn() }, 'Sign in again'),
-    celebrate && streak?.count ? celebration(streak) : null),
+    celebrate && streak?.count ? celebration(streak) : null,
+    recap ? recapCard() : null),
   'signed-out': () => bareCard('Signed out', 'CareConsole signed you out.',
     h('button', { type: 'button', class: 'btn primary', onclick: () => renderSignIn() }, 'Sign in again')),
 };

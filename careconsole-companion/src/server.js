@@ -15,7 +15,8 @@ import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { createApi, memoryStore, memoryPushStore, memoryStreakStore } from './api.js';
+import { createApi, memoryStore, memoryPushStore, memoryStreakStore, memoryRecordStore } from './api.js';
+import { newToken } from './vault.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 // Every file under public/ is served (the page, its scripts, styles, fonts, icons, manifest, service worker).
@@ -59,6 +60,30 @@ function captureTo(dir) {
 }
 
 /**
+ * Practice-site stand-in for Claude (mock CareConsole only): a summary built from the same computed facts
+ * Claude would get, so the finish page can be tried without an API key or sending anything anywhere.
+ */
+export function practiceAi() {
+  const s = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+  return {
+    async create(params) {
+      const lines = String(params.messages?.[0]?.content ?? '').split('\n');
+      const questions = lines.filter((l) => /^\d+\. Question:/.test(l)).length;
+      const off = lines.filter((l) => /^- .*(higher than|lower than|well above|well below) your usual/.test(l));
+      const usual = lines.some((l) => /within your usual range/.test(l));
+      const changed = lines.filter((l) => /CHANGED from/.test(l)).length;
+      const wide = lines.some((l) => /well (above|below) your usual/.test(l));
+      const parts = [`Practice summary: you answered ${s(questions, 'question')} today.`];
+      if (off.length) parts.push(`${off[0].replace(/^- /, '').replace(/ \(your usual.*$/, '')}.`);
+      else if (usual) parts.push('Your readings were within your usual range.');
+      if (changed) parts.push(`You answered ${s(changed, 'question')} differently from last time.`);
+      const important = wide ? 'Practice note: one reading is well outside your usual range. Your care team can see it.' : '';
+      return { stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify({ summary: parts.join(' '), important }) }] };
+    },
+  };
+}
+
+/**
  * Start the companion web server.
  * target: { kind: 'mock' | 'live', host } is shown in the page header so it's obvious where data goes.
  */
@@ -68,6 +93,9 @@ export async function startCompanion({
   allowedOrigins = [], // other sites whose pages may call this API
   pushFetch, now, // tests: stand-ins for push services and the clock
   streakStore = memoryStreakStore(),
+  recordStore = memoryRecordStore(), // patient records, sealed with a key made fresh for this process
+  recordKey = newToken(),
+  ai = null, // Anthropic SDK `messages` (or practiceAi()) for end-of-check-in summaries; without it, plain ones
 }) {
   // Paths are fixed at start; contents are read on each request (small files), so edits show up on reload.
   const files = Object.fromEntries(publicFiles(join(here, '..', 'public')));
@@ -77,7 +105,7 @@ export async function startCompanion({
     baseUrl, target, store, allowedOrigins, fetch, log: note,
     clientOptions: captureDir ? { trace: captureTo(captureDir) } : {},
     pushStore: memoryPushStore(), pushSubject: publicUrl ?? 'https://ccweb.benborne.net', pushFetch, now,
-    streakStore,
+    streakStore, recordStore, recordKey, ai,
   });
   const fixedOrigin = publicUrl ? new URL(publicUrl).origin : null;
   const sweeper = setInterval(() => store.sweep(new Date().toISOString()), 30000);
@@ -181,6 +209,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     allowedOrigins: (process.env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean),
     maxSessions: process.env.MAX_SESSIONS ? Number(process.env.MAX_SESSIONS) : undefined,
     captureDir: args.capture ?? null,
+    // The practice site writes practice summaries; a real CareConsole gets plain ones here (the hosted copy
+    // uses Claude, see supabase/functions/careconsole/index.ts).
+    ai: args.mock ? practiceAi() : null,
   });
   console.log(`Companion site on ${publicUrl || app.url}`);
   const stop = async () => {

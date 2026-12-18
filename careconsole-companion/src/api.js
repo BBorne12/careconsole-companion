@@ -16,8 +16,9 @@
 //   POST /push/status|test|unsubscribe   { endpoint }   (the device's push address is its own key)
 //   POST /push/run                 send reminders that are due (called every few minutes by a scheduler)
 // The browser sends its session token as "Authorization: Bearer <token>". Between requests the CareConsole
-// session (cookies + current page) is kept in a store, sealed with that token (src/vault.js). Nothing else
-// is kept: no accounts, no readings, no passwords. Log lines carry no patient data, only step kinds.
+// session (cookies + current page) is kept in a store, sealed with that token (src/vault.js). No accounts or
+// passwords are kept. With a record store (below), each patient's readings and finished check-ins are kept,
+// sealed with a server key, for the end-of-check-in summary. Log lines carry no patient data, only step kinds.
 //
 // A store keeps sealed sessions:
 //   create(id, data, expiresAt)            -> void (throws Error('busy') when full)
@@ -37,16 +38,27 @@
 // A streak store keeps one small record per patient (keyed hash; dates only, see src/streak.js):
 //   get(patient) -> record | null    put(patient, record) -> void
 // Without one (or before the patient key exists) streaks are counted from the 28 days CareConsole shows.
+//
+// A record store keeps each patient's record (every reading seen and every finished check-in, see
+// src/record.js), sealed with the server's record key:
+//   get(patient) -> sealed text | null    put(patient, sealed) -> void
+// After the check-in is finished:
+//   POST /recap    -> { recap: { summary, important, by: 'ai'|'fallback' } }   a short summary (src/recap.js)
 
 import { CareConsole, CareConsoleError, SignInError } from 'careconsole-runner/src/client.js';
 import { readScreen, act, pageErrors, StepProblem } from './screens.js';
 import { newToken, isToken, idFor, seal, unseal } from './vault.js';
 import { newVapidKeys, sendPush, patientKey, localParts, validTimeZone, reminderDue, REMINDER } from './push.js';
 import { computeStreak, reminderText } from './streak.js';
+import { cleanReadings } from './fields.js';
+import { emptyRecord, validRecord, readingsFromCareConsole, readingsFromEntry, mergeReadings, addCheckin, stepFor } from './record.js';
+import { writeRecap, todaysReadings, RECAP_MODEL } from './recap.js';
 
 const MAX_BODY = 32 * 1024;
 const IDLE_MS = 12 * 60 * 1000; // CareConsole signs patients out after ~13 minutes idle
 const LEASE_MS = 90 * 1000; // longest one step may hold a session
+const RECAP_MS = 5 * 60 * 1000; // how long a finished check-in waits for its summary to be asked for
+const MAX_STEPS = 200; // per check-in
 
 const API_HEADERS = {
   'content-type': 'application/json; charset=utf-8',
@@ -83,12 +95,16 @@ const clock = (hhmm) => {
  * @param {string} [o.pushSubject]        contact for push services (the site's https address)
  * @param {typeof fetch} [o.pushFetch]    for talking to push services
  * @param {object} [o.streakStore]        see above
+ * @param {object} [o.recordStore]        see above; with recordKey, keeps each patient's record (src/record.js)
+ * @param {string} [o.recordKey]          server secret the records are sealed with
+ * @param {object} [o.ai]                 Anthropic SDK `messages` (anything with create(params, options)), for summaries
+ * @param {string} [o.recapModel]
  * @param {() => Date} [o.now]
  */
 export function createApi({
   baseUrl, target, store, allowedOrigins = [], fetch = globalThis.fetch, log = () => {}, clientOptions = {},
   pushStore = null, pushSubject = 'https://ccweb.benborne.net', pushFetch = globalThis.fetch, now = () => new Date(),
-  streakStore = null,
+  streakStore = null, recordStore = null, recordKey = null, ai = null, recapModel = RECAP_MODEL,
 }) {
   const allowed = new Set(allowedOrigins.map((o) => new URL(o).origin));
   const client = (state = null) => new CareConsole(baseUrl, { fetch, state, ...clientOptions });
@@ -141,6 +157,33 @@ export function createApi({
     const text = reminderText(computeStreak(saved, [], localParts(now(), row.tz).date).view);
     return text ? { ...REMINDER, body: text } : REMINDER;
   }
+
+  // Patient records (readings and finished check-ins), sealed with the server's record key.
+  const recordsOn = !!(recordStore && recordKey);
+  const recordId = (patient) => `record:${patient}`;
+  async function loadRecord(patient) {
+    const sealed = await recordStore.get(patient);
+    return sealed ? validRecord(await unseal(recordKey, recordId(patient), sealed)) : emptyRecord();
+  }
+  /** Change a patient's record (`change` returns false for "nothing changed"). Never fails a step. */
+  async function updateRecord(patient, change) {
+    if (!recordsOn || !patient) return null;
+    try {
+      const record = await loadRecord(patient);
+      if (change(record) === false) return record;
+      await recordStore.put(patient, await seal(recordKey, recordId(patient), record));
+      return record;
+    } catch (e) {
+      log(`record store error (${e?.name})`); // a record that can't be read is never overwritten
+      return null;
+    }
+  }
+  const tzOf = (tz) => (validTimeZone(tz) ? tz : 'UTC');
+  /** What the patient entered on an entry page, in record form. */
+  const entryReadings = (form, body, tz, src) => readingsFromEntry(form.key, cleanReadings(form, body.readings), {
+    local: localParts(now(), tzOf(tz)),
+    yesterday: localParts(new Date(now().getTime() - 86400000), tzOf(tz)).date,
+  }, src);
 
   return async function handle(request, { selfOrigin = null } = {}) {
     const url = new URL(request.url);
@@ -235,6 +278,31 @@ export function createApi({
         return json(200, { streak: await streakFor(saved.patient, saved.tz, done ? [todayIn(saved.tz)] : []) });
       }
 
+      // The summary of the check-in just finished. Asked for right after the finishing step; the session is
+      // kept a few minutes for it (CareConsole has already signed out) and ended once it's written.
+      if (request.method === 'POST' && route === '/recap') {
+        const claimed = await store.claim(id, later(LEASE_MS), new Date().toISOString());
+        if (claimed === 'busy') return json(409, { problems: ['Still working on your last answer…'] });
+        if (!claimed) return json(404, { problems: ['There’s no check-in summary to write right now.'] });
+        const saved = await unseal(token, id, claimed.data);
+        const finished = saved.recapPending ?? null;
+        const signedOut = readScreen(client(saved)).screen.kind === 'signed-out';
+        try {
+          if (!finished) return json(404, { problems: ['There’s no check-in summary to write right now.'] });
+          const record = recordsOn && saved.patient ? await loadRecord(saved.patient).catch(() => null) : null;
+          const recap = await writeRecap({ ai, model: recapModel, record: record ?? emptyRecord(), checkin: finished, log });
+          await updateRecord(saved.patient, (r) => {
+            const c = r.checkins.find((x) => x.date === finished.date);
+            if (!c) return false;
+            c.recap = recap;
+          });
+          return json(200, { recap });
+        } finally {
+          if (signedOut) await store.remove(id);
+          else await store.release(id, await seal(token, id, { ...saved, recapPending: null }), later(IDLE_MS));
+        }
+      }
+
       if (request.method === 'GET' && route === '/screen') {
         const row = await store.get(id, new Date().toISOString());
         if (!row) return json(401, { problems: ['Please sign in.'], signedOut: true });
@@ -256,6 +324,10 @@ export function createApi({
         const saved = await unseal(token, id, claimed.data);
         const cc = client(saved);
         let keep = true; // save the session again when done (false once CareConsole has signed out)
+        let ttl = IDLE_MS;
+        // Today's check-in so far (kept sealed with the session), and a finished one waiting for its summary.
+        let checkin = saved.checkin ?? null;
+        let recapPending = saved.recapPending ?? null;
         try {
           const before = readScreen(cc);
           if (before.screen.kind === 'signed-out') {
@@ -268,12 +340,17 @@ export function createApi({
           }
 
           // The home summary also reads 28 days of readings for the streak, but only when no saved record
-          // already reaches into the last week (it costs CareConsole one more page).
+          // already reaches into the last week (it costs CareConsole one more page). With patient records on,
+          // it reads 28 days once a day so the record picks up everything CareConsole shows.
           let month = false;
           if (before.screen.kind === 'done-today' && body.action === 'summary') {
             const rec = streakStore && saved.patient ? await streakStore.get(saved.patient).catch(() => null) : null;
             const weekAgo = localParts(new Date(now().getTime() - 6 * 86400000), validTimeZone(saved.tz) ? saved.tz : 'UTC').date;
             month = !(rec?.last && rec.last >= weekAgo);
+            if (!month && recordsOn && saved.patient) {
+              const record = await loadRecord(saved.patient).catch(() => null);
+              month = !!record && record.synced28 !== todayIn(saved.tz);
+            }
           }
 
           let result;
@@ -286,36 +363,78 @@ export function createApi({
           }
 
           const after = readScreen(cc);
+          // CareConsole re-shows the same page with its own messages when it refuses an answer.
+          const kind = before.screen.kind;
+          const stuck = after.screen.kind === kind && after.screen.text === before.screen.text && !['vital-grid', 'readings', 'done-today'].includes(kind);
+          const errs = stuck ? pageErrors(cc) : [];
+
+          // The patient record: today's check-in step by step (sealed with the session until it's finished),
+          // readings added after the check-in, and whatever Review My Vitals shows.
+          if (!errs.length) {
+            if (kind === 'start') checkin = { date: todayIn(saved.tz), steps: [] };
+            else if (['info', 'choice', 'end'].includes(kind) || (kind === 'entry' && !before.screen.extra && body.action === 'save')) {
+              checkin ??= { date: todayIn(saved.tz), steps: [], partial: true }; // signed in partway through
+              const readings = kind === 'entry' ? entryReadings(before.screen.vital, body, saved.tz, 'check-in') : undefined;
+              const step = stepFor(before.screen, body, readings);
+              if (step && checkin.steps.length < MAX_STEPS) checkin.steps.push(step);
+            } else if (kind === 'entry' && before.screen.extra && body.action === 'save') {
+              const rows = entryReadings(before.screen.vital, body, saved.tz, 'extra');
+              await updateRecord(saved.patient, (r) => (mergeReadings(r, rows) ? undefined : false));
+            }
+          }
+          const shown = [...(result?.readingsJson ?? []), ...(after.screen.kind === 'readings' && after.p.readingsJson ? [after.p.readingsJson] : [])];
+          if (shown.length) {
+            await updateRecord(saved.patient, (r) => {
+              const added = shown.reduce((n, j) => n + mergeReadings(r, readingsFromCareConsole(j)), 0);
+              if (month && result?.readingDays) r.synced28 = todayIn(saved.tz);
+              else if (!added) return false;
+            });
+          }
+
           let streak;
-          if (before.screen.kind === 'end' || (after.screen.kind === 'done-today' && before.screen.kind !== 'done-today')) {
+          let recap;
+          if (kind === 'end' || (after.screen.kind === 'done-today' && kind !== 'done-today')) {
             markDone(saved.patient);
             streak = await streakFor(saved.patient, saved.tz, [todayIn(saved.tz)]);
+            // The check-in is finished: into the record it goes, and its summary can be asked for (POST /recap).
+            if (checkin?.steps.length) {
+              const finished = { date: checkin.date, finished: localParts(now(), tzOf(saved.tz)).time, steps: checkin.steps };
+              if (checkin.partial) finished.partial = true;
+              await updateRecord(saved.patient, (r) => {
+                mergeReadings(r, todaysReadings(finished));
+                addCheckin(r, finished);
+              });
+              recapPending = finished;
+              recap = 'pending';
+            }
+            checkin = null;
           }
           if (after.screen.kind === 'signed-out') {
-            keep = false;
-            log(`step done (${before.screen.kind}) → signed out`);
-            return json(200, { screen: { kind: before.screen.kind === 'end' ? 'finished' : 'signed-out', id: null }, streak });
+            // Kept a few minutes more only to answer POST /recap; CareConsole itself has signed out.
+            if (recapPending) ttl = RECAP_MS;
+            else keep = false;
+            log(`step done (${kind}) → signed out`);
+            return json(200, { screen: { kind: kind === 'end' ? 'finished' : 'signed-out', id: null }, streak, recap });
           }
-          // CareConsole re-shows the same page with its own messages when it refuses an answer.
-          const summary = before.screen.kind === 'done-today' && result?.summary ? result.summary : undefined;
+          const summary = kind === 'done-today' && result?.summary ? result.summary : undefined;
           if (summary) {
             log(`summary read (→ ${after.screen.kind})`);
             streak = await streakFor(saved.patient, saved.tz, [...readingDays(summary), ...(result.readingDays ?? []), todayIn(saved.tz)]);
             return json(200, { screen: after.screen, summary, streak });
           }
-          if (after.screen.kind === before.screen.kind && after.screen.text === before.screen.text && !['vital-grid', 'readings'].includes(before.screen.kind)) {
-            const errs = pageErrors(cc);
-            if (errs.length) {
-              log(`step refused by CareConsole (${before.screen.kind})`);
-              return json(422, { problems: errs, screen: after.screen });
-            }
+          if (errs.length) {
+            log(`step refused by CareConsole (${kind})`);
+            return json(422, { problems: errs, screen: after.screen });
           }
-          log(`step done (${before.screen.kind} → ${after.screen.kind})`);
-          return json(200, { screen: after.screen, streak });
+          log(`step done (${kind} → ${after.screen.kind})`);
+          return json(200, { screen: after.screen, streak, recap });
         } finally {
           // Whatever happened, keep CareConsole's latest page and cookies (a submit may have gone through).
-          if (keep) await store.release(id, await seal(token, id, { ...cc.state(), patient: saved.patient ?? null, tz: saved.tz ?? null }), later(IDLE_MS));
-          else await store.remove(id);
+          if (keep) {
+            await store.release(id, await seal(token, id, {
+              ...cc.state(), patient: saved.patient ?? null, tz: saved.tz ?? null, checkin, recapPending,
+            }), later(ttl));
+          } else await store.remove(id);
         }
       }
 
@@ -493,6 +612,15 @@ export function memoryStreakStore() {
   return {
     async get(patient) { return rows.has(patient) ? structuredClone(rows.get(patient)) : null; },
     async put(patient, record) { rows.set(patient, structuredClone(record)); },
+  };
+}
+
+/** Sealed patient records in memory (the local server). Lost on restart. */
+export function memoryRecordStore() {
+  const rows = new Map();
+  return {
+    async get(patient) { return rows.get(patient) ?? null; },
+    async put(patient, sealed) { rows.set(patient, sealed); },
   };
 }
 

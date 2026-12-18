@@ -7,6 +7,9 @@ import { startMock, submissions } from 'careconsole-runner/test/mock-server.js';
 import { startCompanion } from '../src/server.js';
 import { computeStreak, reminderText } from '../src/streak.js';
 import { memoryStreakStore } from '../src/api.js';
+import { unseal } from '../src/vault.js';
+import { emptyRecord, mergeReadings, addCheckin, readingsFromCareConsole } from '../src/record.js';
+import { compareReadings, compareAnswers, recapInput, fallbackRecap, writeRecap } from '../src/recap.js';
 
 // Browser for the UI tests only (the companion itself talks to CareConsole without one).
 const channel = process.env.CC_CHANNEL || (process.platform === 'win32' ? 'msedge' : undefined);
@@ -324,6 +327,9 @@ await test('the page itself: sign in and complete the session in a browser', asy
     }
     await page.getByRole('heading', { name: 'Saved' }).waitFor();
     assert.equal(await page.locator('#signout').isVisible(), false);
+    // The check-in summary (this server has no Claude, so the plain one built from the facts).
+    await page.locator('.recap-text').waitFor();
+    assert.match(await page.locator('.recap').innerText(), /Your check-in summary\s+Your check-in is saved: you answered 11 questions and recorded your blood pressure\./);
 
     // Sign in again: today is done, so review the reading just entered.
     await page.getByRole('button', { name: 'Sign in again' }).click();
@@ -621,6 +627,180 @@ await test('streak through the API: start, finish, summary (28 days when there i
     r = await h2.act({ action: 'summary' });
     assert.deepEqual([r.streak.count, r.streak.best, r.streak.badges.at(-1)], [60, 60, 60]);
     assert.equal(r.streak.newBadge, 60);
+  } finally {
+    await api.close();
+  }
+});
+
+// A patient with 20 days of steady readings and 5 earlier check-ins, finishing a check-in with a high
+// blood pressure, a weight jump, new pain and a request to talk to their care coordinator.
+const day = (n) => new Date(Date.UTC(2026, 11, 18 - n)).toISOString().slice(0, 10);
+function sampleRecord() {
+  const rec = emptyRecord();
+  for (let n = 20; n >= 1; n--) {
+    mergeReadings(rec, [
+      { k: 'bloodPressure', at: `${day(n)}T08:00`, m: { sys: 126 + (n % 5), dia: 80 + (n % 3), pulse: 70 }, src: 'careconsole' },
+      { k: 'weight', at: `${day(n)}T07:30`, m: { weight: 180 + (n % 2) * 0.4 }, src: 'careconsole' },
+    ]);
+    if (n <= 5) addCheckin(rec, { date: day(n), finished: '08:10', steps: [{ t: 'choice', q: 'Are you in any pain today?', a: 'No' }] });
+  }
+  return rec;
+}
+const sampleCheckin = () => ({
+  date: day(0),
+  steps: [
+    { t: 'info', q: 'Wash your hands often with soap and water for at least 20 seconds.' },
+    { t: 'choice', q: 'Are you in any pain today?', a: 'Yes' },
+    { t: 'choice', q: 'Is there anything that you need to speak to your Care Coordinator about?', a: 'Yes' },
+    { t: 'entry', k: 'bloodPressure', q: 'Please, enter your pressure', r: [{ k: 'bloodPressure', at: `${day(0)}T08:05`, m: { sys: 168, dia: 84, pulse: 71 }, src: 'check-in' }] },
+    { t: 'entry', k: 'weight', q: 'Please, enter your weight', r: [{ k: 'weight', at: `${day(0)}T07:40`, m: { weight: 184.2 }, src: 'check-in' }] },
+    { t: 'end', q: 'Your Care Coordinator may reach out to you based upon your responses. If you are experiencing an emergency, please dial 911.' },
+  ],
+});
+
+await test('patient record: readings from CareConsole and the check-in merge without duplicates', async () => {
+  const rec = emptyRecord();
+  const json = JSON.stringify([
+    { dataGroupId: 1, vitals: [{ sys: 121, dia: 79, pulse: 68, dateTime: '2026-12-16T08:00:00' }] },
+    { dataGroupId: 4, vitals: [{ glucose: 140, acpc: '/ PC', dateTime: '2026-12-16T13:00:00' }] },
+    { dataGroupId: 77, vitals: [{ foo: 3, dateTime: '2026-12-16T10:00:00' }] }, // unknown kinds are skipped
+  ]);
+  assert.equal(mergeReadings(rec, readingsFromCareConsole(json)), 2);
+  assert.equal(mergeReadings(rec, readingsFromCareConsole(json)), 0, 'same reading twice');
+  // The check-in's own copy, stamped a few minutes differently, is the same reading.
+  assert.equal(mergeReadings(rec, [{ k: 'bloodPressure', at: '2026-12-16T08:04', m: { sys: 121, dia: 79, pulse: 68 }, src: 'check-in' }]), 0);
+  assert.equal(rec.readings.find((r) => r.k === 'bloodPressure').src, 'check-in');
+  assert.deepEqual(rec.readings.find((r) => r.k === 'glucose'), { k: 'glucose', at: '2026-12-16T13:00', m: { glucose: 140 }, src: 'careconsole', meal: 'after' });
+  assert.equal(mergeReadings(rec, [{ k: 'bloodPressure', at: '2026-12-16T08:04', m: { sys: 150, dia: 90, pulse: 70 }, src: 'extra' }]), 1, 'different values');
+});
+
+await test('summary facts: readings against the patient’s usual, weight change, changed answers; plain summary', async () => {
+  const rec = sampleRecord();
+  const today = sampleCheckin();
+  const comps = compareReadings(rec, today);
+  const find = (re) => comps.find((c) => re.test(c.text));
+  assert.equal(find(/systolic/).level, 'well-higher');
+  assert.match(find(/systolic/).text, /168 mmHg today, well above your usual \(your usual is about 128 mmHg, typically 126 mmHg–130 mmHg, from 20 earlier readings\)/);
+  assert.equal(find(/diastolic/).level, 'usual');
+  assert.equal(find(/^Weight: 184.2/).level, 'higher');
+  assert.equal(find(/since the last weigh-in/).level, 'change');
+  assert.match(find(/since the last weigh-in/).text, /up 3.8 lbs since the last weigh-in \(1 day ago\)/);
+
+  const answers = compareAnswers(rec, today);
+  assert.match(answers[0].text, new RegExp(`Yes today; CHANGED from No last time \\(${day(1)}\\)\\. Over the last 5 check-ins it was Yes 0 times`));
+  assert.match(answers[1].text, /first time this question is on record/);
+
+  const input = recapInput(rec, today);
+  for (const re of [/Education\/message: Wash your hands/, /Question: Are you in any pain today\? Answer: Yes/, /Closing message: .*911/,
+    /Reading entered: Blood pressure systolic 168 mmHg, diastolic 84 mmHg, pulse 71 bpm/, /5 earlier check-ins on record/, /RECENT READINGS/]) {
+    assert.match(input, re);
+  }
+
+  // No history at all: nothing to compare, and the plain summary still reads well.
+  assert.ok(compareReadings(emptyRecord(), today).every((c) => c.level === 'first'));
+  const plain = fallbackRecap(rec, today);
+  assert.equal(plain.summary, 'Your check-in is saved: you answered 2 questions and recorded your blood pressure and weight.');
+  assert.equal(plain.important, 'Blood pressure (systolic): 168 mmHg today, well above your usual. Your care team can see this reading; contact them if you feel unwell.');
+  assert.equal(fallbackRecap(emptyRecord(), today).important, '');
+});
+
+await test('summary from Claude: request shape, and a plain summary whenever Claude can’t give one', async () => {
+  const rec = sampleRecord();
+  const today = sampleCheckin();
+  const calls = [];
+  const fake = (reply) => ({
+    async create(params, options) {
+      calls.push({ params, options });
+      if (reply instanceof Error) throw reply;
+      return reply;
+    },
+  });
+  const text = (o) => ({ stop_reason: 'end_turn', content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: JSON.stringify(o) }] });
+
+  let r = await writeRecap({ ai: fake(text({ summary: '  You asked your care coordinator to reach out.  ', important: '' })), record: rec, checkin: today });
+  assert.deepEqual(r, { summary: 'You asked your care coordinator to reach out.', important: '', by: 'ai' });
+  const { params, options } = calls[0];
+  assert.equal(params.model, 'claude-haiku-5-5');
+  assert.deepEqual(params.output_config.effort, 'low');
+  assert.equal(params.output_config.format.type, 'json_schema');
+  assert.deepEqual(params.output_config.format.schema.required, ['summary', 'important']);
+  assert.ok(!('temperature' in params) && !('thinking' in params));
+  assert.match(params.system, /Don't diagnose/);
+  assert.equal(params.messages[0].content, recapInput(rec, today));
+  assert.deepEqual(options, { timeout: 20000, maxRetries: 1 });
+
+  const plain = fallbackRecap(rec, today);
+  r = await writeRecap({ ai: fake({ stop_reason: 'refusal', stop_details: { category: null }, content: [] }), record: rec, checkin: today });
+  assert.deepEqual(r, plain, 'declined');
+  r = await writeRecap({ ai: fake(Object.assign(new Error('boom'), { name: 'APIConnectionTimeoutError' })), record: rec, checkin: today });
+  assert.deepEqual(r, plain, 'timed out');
+  r = await writeRecap({ ai: fake({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'not json' }] }), record: rec, checkin: today });
+  assert.deepEqual(r, plain, 'not JSON');
+  r = await writeRecap({ ai: fake(text({ summary: '', important: '' })), record: rec, checkin: today });
+  assert.deepEqual(r, plain, 'empty');
+  r = await writeRecap({ ai: null, record: rec, checkin: today });
+  assert.deepEqual(r, plain, 'no Claude set up');
+  r = await writeRecap({ ai: fake(text({ summary: 'x'.repeat(2000), important: 'y'.repeat(2000) })), record: rec, checkin: today });
+  assert.deepEqual([r.summary.length, r.important.length], [700, 320], 'kept short');
+});
+
+await test('check-in summary through the API: every step kept, sealed record saved, summary written once', async () => {
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const rows = new Map(); // patient -> sealed record, so the test can look inside
+  const recordStore = { get: async (p) => rows.get(p) ?? null, put: async (p, s) => void rows.set(p, s) };
+  const recordKey = 'test-record-key-0123456789-abcdefghijklmnop';
+  const calls = [];
+  const ai = {
+    async create(params) {
+      calls.push(params);
+      return { stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify({ summary: 'Nice work today.', important: '' }) }] };
+    },
+  };
+  const api = await startCompanion({ baseUrl, target: { kind: 'mock', host: 'mock' }, port: 0, recordStore, recordKey, ai });
+  try {
+    const c = new Client(api.url);
+    await c.req('POST', '/api/signin', { username: 'recap-1', password: 'x', tz });
+    let last;
+    for (let i = 0; i < 60 && c.screen.kind !== 'finished'; i++) last = await c.act(answerFor(c.screen));
+    assert.equal(last.screen.kind, 'finished');
+    assert.equal(last.recap, 'pending');
+
+    let r = await c.req('POST', '/api/recap', {});
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.recap, { summary: 'Nice work today.', important: '', by: 'ai' });
+    assert.equal(calls.length, 1);
+    const input = calls[0].messages[0].content;
+    assert.match(input, /Question: Were you able to take a Blood Pressure reading today\? Answer: Yes/);
+    assert.match(input, /Question: Is there anything that you need to speak to your Care Coordinator about\? Answer: No/);
+    assert.match(input, /Education\/message: Wash your hands often/);
+    assert.match(input, new RegExp(`Reading entered: Blood pressure systolic 121 mmHg, diastolic 79 mmHg, pulse 68 bpm at ${HOUR_AGO.replace('T', ' ')}`));
+    assert.doesNotMatch(input, /recap-1/, 'no username goes to Claude');
+    assert.equal((await c.req('POST', '/api/recap', {})).status, 404, 'only once; the session is gone');
+
+    // The record: sealed (unreadable without the key), with the check-in, its reading and the summary.
+    assert.equal(rows.size, 1);
+    const [[patient, sealed]] = [...rows];
+    assert.notEqual(patient, 'recap-1');
+    await assert.rejects(unseal('some-other-key-0123456789-abcdefghijklmnop', `record:${patient}`, sealed));
+    const rec = await unseal(recordKey, `record:${patient}`, sealed);
+    assert.equal(rec.checkins.length, 1);
+    const [ci] = rec.checkins;
+    assert.deepEqual([...new Set(ci.steps.map((s) => s.t))].sort(), ['choice', 'end', 'entry', 'info']);
+    assert.equal(ci.steps.filter((s) => s.t === 'choice').length, 11);
+    assert.deepEqual(ci.recap, { summary: 'Nice work today.', important: '', by: 'ai' });
+    assert.deepEqual(rec.readings, [{ k: 'bloodPressure', at: HOUR_AGO, m: { sys: 121, dia: 79, pulse: 68 }, src: 'check-in' }]);
+
+    // The demo patient's Review My Vitals reads (28 days, once a day) go into their record too.
+    const h = new Client(api.url);
+    await h.req('POST', '/api/signin', { username: 'history', password: 'x', tz });
+    r = await h.act({ action: 'summary' });
+    assert.equal(r.status, 200);
+    const hist = await unseal(recordKey, `record:${[...rows.keys()].find((p) => p !== patient)}`, [...rows].find(([p]) => p !== patient)[1]);
+    assert.ok(hist.readings.filter((x) => x.k === 'bloodPressure').length >= 28, 'four weeks of blood pressure');
+    assert.ok(hist.readings.every((x) => x.src === 'careconsole'));
+    assert.equal(hist.checkins.length, 0);
+    assert.match(hist.synced28, /^\d{4}-\d\d-\d\d$/);
+    assert.equal(calls.length, 1, 'no summary for just looking at readings');
   } finally {
     await api.close();
   }

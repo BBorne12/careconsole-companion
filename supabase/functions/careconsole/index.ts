@@ -8,7 +8,11 @@
 //   CARECONSOLE_BASE_URL         default https://www.cc.1vision.va.gov
 //   CARECONSOLE_ALLOWED_ORIGINS  sites whose pages may call this, comma-separated; default https://ccweb.benborne.net and https://bborne12.github.io
 //   CARECONSOLE_PUBLIC_URL       the site address push services may contact about notifications; default https://ccweb.benborne.net
+//   CARECONSOLE_RECORD_KEY       random secret (32+ characters) that patient records are sealed with; without it no
+//                                records are kept (table careconsole_records, see careconsole_records.sql)
+//   CARECONSOLE_ANTHROPIC_API_KEY  Claude API key for the end-of-check-in summary; without it a plain summary is shown
 
+import Anthropic from "npm:@anthropic-ai/sdk";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { createApi } from "./lib/companion/api.js";
 
@@ -131,6 +135,29 @@ const streakStore = {
   },
 };
 
+// Patient records: every reading and finished check-in, one sealed row per patient (keyed hash), in
+// careconsole_records. Sealed with CARECONSOLE_RECORD_KEY, so the table alone can't be read.
+const recordStore = {
+  async get(patient: string) {
+    const { data, error } = await db.from("careconsole_records").select("data").eq("patient", patient).maybeSingle();
+    fail("record get", error);
+    return data ? (data.data as string) : null;
+  },
+  async put(patient: string, sealed: string) {
+    const { error } = await db.from("careconsole_records").upsert(
+      { patient, data: sealed, updated_at: new Date().toISOString() },
+      { onConflict: "patient" },
+    );
+    fail("record put", error);
+  },
+};
+const recordKey = Deno.env.get("CARECONSOLE_RECORD_KEY") ?? "";
+if (recordKey && recordKey.length < 32) console.log("CARECONSOLE_RECORD_KEY is too short (32+ characters); records are off");
+
+// The end-of-check-in summary (careconsole-companion/src/recap.js).
+const anthropicKey = Deno.env.get("CARECONSOLE_ANTHROPIC_API_KEY");
+const ai = anthropicKey ? new Anthropic({ apiKey: anthropicKey }).messages : null;
+
 const handle = createApi({
   baseUrl,
   target: { kind: "live", host: new URL(baseUrl).host },
@@ -138,6 +165,9 @@ const handle = createApi({
   allowedOrigins,
   pushStore,
   streakStore,
+  recordStore,
+  recordKey: recordKey.length >= 32 ? recordKey : null,
+  ai,
   pushSubject: Deno.env.get("CARECONSOLE_PUBLIC_URL") ?? "https://ccweb.benborne.net",
   // Log lines carry no patient data: only what kind of step happened.
   log: (what: string) => console.log(what),
