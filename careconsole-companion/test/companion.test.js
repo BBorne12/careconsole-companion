@@ -786,7 +786,23 @@ await test('Bluetooth in the page (practice monitor): pair, take a reading, save
     assert.equal(lost.pairing, 'ForgottenError', 'a monitor that hangs up at once is not paired');
     assert.ok(lost.secs < 20, `gave up quickly (${lost.secs}s)`);
     assert.ok(!lost.seen.includes('waiting'), `no "press START now" once the monitor is chosen: ${lost.seen}`);
-    assert.ok(lost.log.some((l) => /dropped 4 times in a row/.test(l)));
+    assert.ok(lost.log.some((l) => /dropped 6 times in a row/.test(l)));
+
+    // As Android showed it: every attempt refused instantly. Same answer, in about 20 seconds rather than minutes.
+    const refused = await page.evaluate(async () => {
+      const ble = await import(new URL('ble.js', document.baseURI).href);
+      ble.useSimulator(true, { noGetDevices: true, refused: true });
+      const log = [];
+      ble.startLog((line) => log.push(line));
+      const started = Date.now();
+      const reading = await ble.takeReading().then(() => 'resolved', (e) => e.name);
+      ble.stopLog();
+      ble.useSimulator(true, { noGetDevices: true });
+      return { reading, log, secs: (Date.now() - started) / 1000 };
+    });
+    assert.equal(refused.reading, 'ForgottenError', refused.log.join('\n'));
+    assert.ok(refused.secs < 30, `gave up in ${refused.secs}s`);
+    assert.ok(refused.log.some((l) => /refused 15 times in a row/.test(l)));
 
     // Account: the paired monitor, reminders, and install steps.
     await page.evaluate(() => document.querySelector('[data-tab=account]:not(.tabs *)')?.click() ?? document.querySelector('[data-tab=account]').click());

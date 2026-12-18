@@ -44,10 +44,13 @@ let simulated = false; // the practice site uses a pretend monitor, so the flow 
 let simulatedNoGetDevices = false;
 // ...or like a monitor that has forgotten this device (paired with something else since): it hangs up at once.
 let simulatedForgotten = false;
-export const useSimulator = (on, { noGetDevices = false, forgotten = false } = {}) => {
+// ...or as Android shows the same thing: every connect attempt is refused at once.
+let simulatedRefused = false;
+export const useSimulator = (on, { noGetDevices = false, forgotten = false, refused = false } = {}) => {
   simulated = !!on;
   simulatedNoGetDevices = !!noGetDevices;
   simulatedForgotten = !!forgotten;
+  simulatedRefused = !!refused;
 };
 export const isSimulated = () => simulated;
 
@@ -190,9 +193,13 @@ function aborted(signal) {
 async function connect(device, { signal, until }) {
   const stop = () => device.gatt?.connected && device.gatt.disconnect();
   signal?.addEventListener('abort', stop, { once: true });
+  // A monitor that isn't sending makes an attempt hang until a timeout. One that is there but won't take this
+  // device (paired with another) refuses at once: Android reports that as an instant "Connection attempt failed".
+  let refused = 0;
   try {
     for (let attempt = 1; ; attempt++) {
       aborted(signal);
+      const tried = Date.now();
       try {
         // A connect attempt to a monitor that isn't advertising can hang; give each one a time limit.
         note(`connecting (try ${attempt})`);
@@ -208,6 +215,11 @@ async function connect(device, { signal, until }) {
         if (e?.name === 'AbortError' || signal?.aborted) throw new DOMException('Stopped', 'AbortError');
         note(`connect failed: ${errText(e)}`);
         if (e?.name === 'SecurityError' || e?.name === 'NotFoundError') throw e;
+        refused = Date.now() - tried < 1000 ? refused + 1 : 0;
+        if (refused >= REFUSED_AFTER) {
+          note(`refused ${refused} times in a row: the monitor doesn't accept this device`);
+          throw forgotten();
+        }
         if (Date.now() > until) throw new Error('not-found');
         try { device.gatt.disconnect(); } catch { /* not connected */ }
         await sleep(1200);
@@ -298,7 +310,8 @@ async function collect(device, server, { quietMs, maxMs, signal, onFirst }) {
  * once the monitor has been paired with something else) is let in and dropped straight away, before the
  * service can be found. A few of those in a row means re-pairing is needed; waiting longer won't help.
  */
-const FORGOTTEN_AFTER = 4;
+const FORGOTTEN_AFTER = 6;
+const REFUSED_AFTER = 15; // instant refusals in a row (about 20 seconds)
 const forgotten = () => Object.assign(new Error('forgotten'), { name: 'ForgottenError' });
 
 const remember = (device, pairedAt = Date.now()) => {
@@ -431,6 +444,10 @@ function fakeDevice(mode) {
       get connected() { return connected; },
       async connect() {
         // Pretend the patient takes a reading: the monitor shows up a few seconds later.
+        if (simulatedRefused) {
+          await sleep(100);
+          throw new DOMException('Connection Error: Connection attempt failed.', 'NetworkError');
+        }
         await sleep(simulatedForgotten ? 300 : mode === 'pair' ? 900 : 3500);
         connected = true;
         if (simulatedForgotten) setTimeout(() => (connected = false), 200);

@@ -944,14 +944,23 @@ async function refreshMonitor(card, note = null) {
       h('button', { type: 'button', class: 'btn link', onclick: async () => { await ble.saved.clear(); refreshMonitor(card, 'Monitor removed from this device.'); } }, 'Forget monitor')));
 }
 
-const onWindows = () => /windows/i.test(navigator.userAgent);
-const removeOnWindows = () => (onWindows() ? ' On Windows, first remove it in Settings › Bluetooth & devices.' : '');
+// Where this device pairs Bluetooth itself. The monitor has to be paired there: Chrome on Windows can't make
+// the pairing on its own, and on Android it's more reliable than the browser's prompt.
+const btSettings = () => {
+  const ua = navigator.userAgent;
+  if (/android/i.test(ua)) return { thing: 'phone', path: ['Settings', 'Connected devices', 'Pair new device'] };
+  if (/windows/i.test(ua)) return { thing: 'computer', path: ['Settings', 'Bluetooth & devices', 'Add device', 'Bluetooth'] };
+  if (/mac os|macintosh/i.test(ua)) return { thing: 'computer', path: ['System Settings', 'Bluetooth'] };
+  return { thing: 'device', path: null };
+};
+const settingsText = () => (btSettings().path?.join(' › ') ?? 'this device’s Bluetooth settings');
 
 function bleProblem(e, purpose = 'reading') {
   if (e?.name === 'ForgottenError') {
+    const { thing } = btSettings();
     return purpose === 'pair'
-      ? `The monitor hung up before pairing finished. Make sure “Pr” is flashing when you tap Find my monitor.${removeOnWindows()} Then try again.`
-      : `Your monitor connected but hung up straight away. That means it no longer recognizes this device, usually because it was paired with another phone or computer since (it only remembers one). Pair it again, then take your reading.${removeOnWindows()}`;
+      ? `The monitor didn’t accept this ${thing}. With “Pr” flashing, pair it in ${settingsText()} first, then come back and tap Try again.`
+      : `Your monitor isn’t accepting this ${thing}. It only works with the last phone or computer it was paired with, so it needs pairing with this one. It takes about a minute.`;
   }
   if (e?.name === 'NotFoundError' && /cancel|chooser/i.test(e.message)) return 'No monitor was chosen. Make sure it’s showing “Pr” (or has just shown a reading), then try again.';
   if (e?.name === 'SecurityError' || e?.name === 'NotAllowedError') return 'This browser didn’t allow Bluetooth. Check that Bluetooth is allowed for this site and turned on.';
@@ -968,10 +977,6 @@ function showBleProblem(status, e, purpose) {
     status.append(h('small', { class: 'dlg-detail' }, `Details: ${e.name}${e.message ? `: ${e.message}` : ''}`));
   }
 }
-
-const windowsTip = () => (onWindows()
-  ? h('p', { class: 'dlg-note' }, 'On Windows: if the monitor doesn’t appear or won’t connect, pair it in ', b('Settings › Bluetooth & devices › Add device'), ' first (with “Pr” showing), then try again here.')
-  : null);
 
 /** "Technical details": each Bluetooth step, to copy and send if a monitor won't work. Shown only here. */
 function bleLog() {
@@ -1000,14 +1005,14 @@ function pairDialog(onPaired) {
   const status = h('p', { class: 'dlg-status', role: 'status', 'aria-live': 'polite' });
   const findBtn = h('button', { type: 'button', class: 'btn primary wide' }, svg(ICON.bluetooth), 'Find my monitor');
   const d = openDialog('Pair your blood pressure monitor', [
-    h('p', { class: 'dlg-lead' }, `For the ${MONITOR}. You only need to do this once on this device.`),
+    h('p', { class: 'dlg-lead' }, `For the ${MONITOR}. You only need to do this once on this ${btSettings().thing}.`),
     steps([
-      ['Make sure Bluetooth is on, and keep the monitor near this device.'],
+      ['Make sure Bluetooth is on, and keep the monitor close by.'],
       ['On the monitor, press and hold ', b('START'), ' until ', b('Pr'), ' flashes on the screen (about 5 seconds), then let go.'],
-      ['Tap ', b('Find my monitor'), ' below and choose ', b('A&D…'), ' or ', b('UA-651…'), ' from the list.'],
-      ['If you’re asked to pair, tap ', b('Pair'), '. The monitor shows ', b('End'), ' when it’s done.'],
+      ['Open ', b(settingsText()), ' and choose the monitor (', b('A&D_UA-651BLE'), ' and a code). Accept any prompt to pair. The monitor shows ', b('End'), ' when it’s done.'],
+      ['Back here, hold ', b('START'), ' until ', b('Pr'), ' flashes again. Tap ', b('Find my monitor'), ' and choose it from the list, so CareConsole can use it.'],
     ]),
-    windowsTip(),
+    h('p', { class: 'dlg-note' }, 'The monitor works with one phone or computer at a time. Pairing it here means it stops sending to any other.'),
     status,
     findBtn,
     ble.isSimulated() ? h('p', { class: 'dlg-note' }, 'Test mode: this uses a pretend monitor, so you can try the steps without one.') : null,
@@ -1054,29 +1059,47 @@ async function readingDialog(onReading) {
         ]),
       ['Your reading comes here by itself and is saved to CareConsole.'],
     ]),
-    listening ? null : h('p', { class: 'dlg-note' }, 'After this first reading, the next ones come in by themselves until you close the app.'),
+    // The browser's list covers the whole screen on a phone, so say what to do while it's open before it opens.
+    listening ? null : h('p', { class: 'dlg-note' }, b('The list will cover this screen.'), ' Once it opens, press START on the monitor, then choose your monitor as soon as it appears. After this first reading, the next ones come in by themselves until you close the app.'),
     status,
     getBtn,
     h('button', { type: 'button', class: 'btn link wide', onclick: () => d.close() }, 'Cancel and type it in'),
     log,
-  ], { onClose: () => { ctl.abort(); ble.stopLog(); } });
+  ], { onClose: () => { ctl.abort(); ble.stopLog(); clearTimeout(slowTimer); } });
+  // Connecting often takes several tries (the monitor connects and hangs up a few times before it sends).
+  // That's normal, so the status stays steady instead of announcing each try, with a reassurance if it's slow.
   const say = {
     waiting: 'Waiting for your monitor… Press START now.',
     choosing: 'Choose your monitor in the list and tap Pair (this only connects)…',
-    connecting: 'Monitor found. Getting your reading…',
-    retrying: 'The monitor hung up. Trying again…',
+    connecting: 'Connecting to your monitor…',
+    retrying: 'Connecting to your monitor…',
     receiving: 'Reading received…',
+  };
+  const SLOW = 'Still connecting. This can take a minute: keep the monitor close and this screen open.';
+  let slowTimer = 0;
+  const show = (s) => {
+    const text = say[s] ?? '';
+    if (s === 'connecting' || s === 'retrying') {
+      if (!slowTimer) slowTimer = setTimeout(() => { if (status.textContent === say.connecting) status.textContent = SLOW; }, 20000);
+      if (status.textContent === SLOW) return; // keep the reassurance up rather than flip back
+    } else {
+      clearTimeout(slowTimer);
+    }
+    if (status.textContent !== text) status.textContent = text;
   };
   const run = async () => {
     status.className = 'dlg-status busy';
     if (getBtn) getBtn.disabled = true;
+    slowTimer = 0;
     try {
-      const reading = await ble.takeReading({ signal: ctl.signal, onStatus: (s) => (status.textContent = say[s] ?? '') });
+      const reading = await ble.takeReading({ signal: ctl.signal, onStatus: show });
+      clearTimeout(slowTimer);
       status.className = 'dlg-status ok';
       status.textContent = `${reading.systolic}/${reading.diastolic} mmHg${reading.pulse ? `, pulse ${reading.pulse}` : ''}. Saving to CareConsole…`;
       await onReading(reading);
       d.close();
     } catch (e) {
+      clearTimeout(slowTimer);
       if (e?.name === 'AbortError') return;
       status.className = 'dlg-status bad';
       showBleProblem(status, e);
