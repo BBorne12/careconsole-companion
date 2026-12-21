@@ -20,6 +20,8 @@
   (public/app.js, ble.js, device.js, or what the server sends), update the matching section here, add a line
   to "What's new", and change the "Last updated" date. Button and page names are written exactly as the app
   shows them; test/companion.test.js checks the ones listed in GUIDE_LABELS still match.
+  Screenshots (guide/*.jpg) come from the practice CareConsole: run `npm run guide:shots` after a screen shown here changes,
+  then look at them before committing.
 -->
 <body data-layout="guide">
   <header class="g-top">
@@ -61,6 +63,7 @@
         <li><span>Tap <b>Sign in</b>.</span></li>
       </ol>
       <p>Your password is only used to sign you in to CareConsole. It isn’t saved.</p>
+      <figure class="g-shot"><img src="guide/sign-in.jpg" width="390" height="844" loading="lazy" alt="The sign-in page, with Username and Password boxes and a Sign in button."><figcaption>The sign-in page</figcaption></figure>
       <p class="g-tip">If you see a <b>Test mode</b> label at the top, you’re using a practice CareConsole. Nothing you enter there reaches a real care team.</p>
     </section>
 
@@ -75,6 +78,10 @@
       </ol>
       <p>The bar at the top shows how far along you are, and each question shows which part you’re on (for example, “Part 2 of 4 · Question 3”).</p>
       <p>Your answers are sent to CareConsole as you go. If you need to stop partway, tap <b>Sign out</b> at the top, then sign in again later to continue.</p>
+      <div class="g-shots">
+        <figure class="g-shot"><img src="guide/question.jpg" width="390" height="844" loading="lazy" alt="A check-in question with Yes and No answers, No selected, and a Next button at the bottom."><figcaption>One question at a time</figcaption></figure>
+        <figure class="g-shot"><img src="guide/complete.jpg" width="390" height="844" loading="lazy" alt="The Check-in complete step, with a Finish and sign out button."><figcaption>The last step</figcaption></figure>
+      </div>
     </section>
 
     <section class="card g-sec" id="entering">
@@ -86,6 +93,7 @@
         <li>Took more than one reading? Tap <b>Add another reading</b>. To take one away, tap <b>Remove</b>.</li>
         <li>If a number doesn’t look right, a <b>Please check:</b> box explains what to fix. Nothing is saved until it’s fixed.</li>
       </ul>
+      <figure class="g-shot"><img src="guide/blood-pressure.jpg" width="390" height="844" loading="lazy" alt="The blood pressure step: boxes for Systolic, Diastolic and Pulse filled in with 132, 84 and 72, a Taken at time, Add another reading, and Save and continue."><figcaption>Entering your blood pressure</figcaption></figure>
       <p>Have a Bluetooth blood pressure monitor? It can fill in your reading for you. See <a href="#monitor">Blood pressure monitor</a>.</p>
     </section>
 
@@ -98,6 +106,7 @@
         <li>answers that are different from your earlier check-ins</li>
       </ul>
       <p>If something may need attention, such as a reading well above your usual, it’s shown on its own line with a bell icon.</p>
+      <figure class="g-shot"><img src="guide/summary.jpg" width="390" height="932" loading="lazy" alt="The Saved page: a 12-day streak celebration, then Your check-in summary, a short paragraph about the check-in, and a Sign in again button."><figcaption>An example. Your summary is written from your own check-in.</figcaption></figure>
       <p>The summary is written automatically by an AI model from today’s answers and readings and your earlier check-ins. <strong>It isn’t medical advice.</strong> Your care team reviews your check-in either way. If you feel unwell, contact your care team, or call 911 in an emergency.</p>
       <p>The more check-ins you do, the better it can compare. At first it has little history to compare with. Sometimes you’ll see a shorter, plain summary instead. That’s normal.</p>
     </section>
@@ -110,7 +119,12 @@
         <li><b>Recent activity</b>: your last few readings.</li>
         <li><b>Add a reading</b>: buttons to add blood pressure, weight, glucose, oxygen and more.</li>
       </ul>
+      <div class="g-shots">
+        <figure class="g-shot"><img src="guide/home-start.jpg" width="390" height="844" loading="lazy" alt="Home before the check-in: Today’s check-in with a Start check-in button, and the streak card."><figcaption>Before your check-in</figcaption></figure>
+        <figure class="g-shot"><img src="guide/home-done.jpg" width="390" height="844" loading="lazy" alt="Home after the check-in: All done for today, with Add a reading and See readings buttons, and the streak card."><figcaption>After your check-in</figcaption></figure>
+      </div>
       <p>Under each reading, a small label compares it with your last reading or your recent average, for example “▲ 4 vs last reading”. The arrows only show up or down. They don’t mean good or bad, because the right numbers are different for each person. Your care team will tell you what’s right for you.</p>
+      <figure class="g-shot wide"><img src="guide/latest-readings.jpg" width="354" height="665" loading="lazy" alt="Latest readings: cards for blood pressure, blood glucose, weight, blood oxygen, peak flow, steps and pain, each with the newest value, a comparison with the last reading, and a small trend line."><figcaption>Latest readings, with a small trend line for each</figcaption></figure>
     </section>
 
     <section class="card g-sec" id="readings">
@@ -121,6 +135,7 @@
         <li>Each kind of reading has its own card, with a chart when there are enough readings to show a trend.</li>
         <li>Tap <b>All readings</b> on a card to see every reading as a list.</li>
       </ul>
+      <figure class="g-shot"><img src="guide/readings.jpg" width="390" height="844" loading="lazy" alt="Your readings: 7 days, 14 days and 28 days buttons, and a blood pressure card with the latest reading and a chart of systolic and diastolic over the week."><figcaption>Your readings, with a chart for each kind</figcaption></figure>
     </section>
 
     <section class="card g-sec" id="add">
@@ -132,6 +147,7 @@
         <li><span>Enter it and tap <b>Save reading</b>. It goes straight to CareConsole.</span></li>
       </ol>
       <p>CareConsole only allows extra readings after today’s check-in is done. Until then, the button tells you to finish your check-in first.</p>
+      <figure class="g-shot"><img src="guide/add.jpg" width="390" height="844" loading="lazy" alt="Add a reading: buttons for blood pressure, blood glucose, weight, blood oxygen, temperature, peak flow, steps and pain."><figcaption>Choosing the kind of reading</figcaption></figure>
     </section>
 
     <section class="card g-sec" id="streak">
@@ -145,6 +161,7 @@
       </ul>
       <p><b>Grace days:</b> one missed day in any seven days is forgiven. It keeps your streak going but doesn’t add to it. Today never breaks your streak. You have until midnight.</p>
       <p><b>Badges</b> are earned at 3 days, 1 week, 2 weeks, 1 month, 2 months, 100 days, 6 months and 1 year in a row. To see yours, tap <b>Badges</b> on the streak card, or open <b>Account</b>.</p>
+      <figure class="g-shot wide"><img src="guide/badges.jpg" width="354" height="416" loading="lazy" alt="Streak and badges: the 3 days, 1 week and 2 weeks badges earned, the longer ones still locked, and a note that a grace day is ready."><figcaption>Badges in Account</figcaption></figure>
     </section>
 
     <section class="card g-sec" id="monitor">
@@ -164,6 +181,7 @@
         <li><span>Open your phone or computer’s Bluetooth settings and choose the monitor (<b>A&amp;D_UA-651BLE</b> and a code). The monitor shows <b>End</b> when it’s paired. The pairing window tells you where the settings are on your device.</span></li>
         <li><span>Back in the app, hold <b>START</b> until <b>Pr</b> flashes again, tap <b>Find my monitor</b>, and choose it from the list.</span></li>
       </ol>
+      <figure class="g-shot"><img src="guide/pair.jpg" width="390" height="844" loading="lazy" alt="The Pair your blood pressure monitor window on an Android phone, with four numbered steps and a Find my monitor button."><figcaption>The pairing window on an Android phone</figcaption></figure>
       <p>The monitor works with one phone or computer at a time. Pairing it with a new one means it stops sending to the old one.</p>
 
       <h3>Take a reading</h3>
@@ -205,6 +223,7 @@
         <li><span>Pick a time next to <b>Remind me at</b>.</span></li>
         <li><span>Tap <b>Turn on reminders</b>, and allow notifications when your device asks.</span></li>
       </ol>
+      <figure class="g-shot wide"><img src="guide/reminder.jpg" width="354" height="251" loading="lazy" alt="The Daily reminder card, with a Remind me at time set to 9:00 AM and a Turn on reminders button."><figcaption>Daily reminder in Account</figcaption></figure>
       <p>Reminders are set for each device separately. To change the time, pick a new one and tap <b>Save time</b>. <b>Send a test</b> checks that notifications arrive. <b>Turn off</b> stops them on this device.</p>
       <ul class="g-list">
         <li><b>iPhone and iPad:</b> reminders only work after you <a href="#install">add CareConsole to your Home Screen</a> and open it from there.</li>
@@ -242,7 +261,7 @@
     <section class="card g-sec g-new" id="new">
       <h2>What’s new</h2>
       <ul class="g-list">
-        <li><time datetime="2026-12-21">Dec 21, 2026</time>: This user guide. Find it on the sign-in page and in <b>Account</b>.</li>
+        <li><time datetime="2026-12-21">Dec 21, 2026</time>: This user guide, with screenshots. Find it on the sign-in page and in <b>Account</b>. On narrow phones, the units on reading boxes no longer spill over the edge.</li>
         <li><time datetime="2026-12-18">Dec 18, 2026</time>: <b>Your check-in summary</b> appears after you finish your check-in.</li>
         <li><time datetime="2026-12-18">Dec 18, 2026</time>: Clearer steps for pairing your blood pressure monitor and taking a reading.</li>
         <li><time datetime="2026-12-17">Dec 17, 2026</time>: Check-in streaks, badges and grace days.</li>

@@ -11,6 +11,9 @@ sends to the page, such as the check-in summary, streaks and reminders.
 - Quote button and page names exactly as the app shows them, in `<b>`.
 - Add a dated line at the top of "What's new" and change the "Last updated" date. Both use `<time datetime>`.
 - Keep the wording plain and short, written to the patient as "you". No medical advice.
+- Screenshots in `public/guide/` come from the practice CareConsole. When a screen shown in the guide changes,
+  run `npm run guide:shots` in `careconsole-companion` (`tools/guide-shots.mjs`), then look at every image before
+  committing. For a new screen, add a step to that script and a `<figure class="g-shot">` with alt text.
 - `GUIDE_LABELS` in `test/companion.test.js` lists the names the guide quotes. Add new ones there. If the test
   says the app no longer shows a name, fix the guide; don't just delete the name from the list.
 - Changes with nothing for patients to see, such as internals, tests or deploy, don't need a guide update.

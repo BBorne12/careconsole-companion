@@ -9,7 +9,8 @@
     "start": "node src/server.js",
     "share": "node src/share.js",
     "test": "node test/companion.test.js",
-    "build:function": "node ../supabase/build.mjs"
+    "build:function": "node ../supabase/build.mjs",
+    "guide:shots": "node tools/guide-shots.mjs"
   },
   "engines": {
     "node": ">=20"

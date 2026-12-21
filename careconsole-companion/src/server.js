@@ -22,7 +22,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 // Every file under public/ is served (the page, its scripts, styles, fonts, icons, manifest, service worker).
 const TYPES = {
   html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8',
-  png: 'image/png', svg: 'image/svg+xml', woff2: 'font/woff2', webmanifest: 'application/manifest+json', txt: 'text/plain; charset=utf-8',
+  png: 'image/png', jpg: 'image/jpeg', svg: 'image/svg+xml', woff2: 'font/woff2', webmanifest: 'application/manifest+json', txt: 'text/plain; charset=utf-8',
 };
 function publicFiles(dir, prefix = '/') {
   return readdirSync(dir, { withFileTypes: true }).flatMap((e) =>

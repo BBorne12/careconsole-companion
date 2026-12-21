@@ -354,7 +354,8 @@ body[data-layout="focus"] { background: #18587d; }
 .num { display: flex; flex-direction: column; justify-content: space-between; gap: 4px; background: rgba(255, 255, 255, .13); border: 1.5px solid rgba(255, 255, 255, .3); border-radius: 22px; padding: 12px 14px 10px; transition: background .12s, color .12s; cursor: text; min-width: 0; }
 .num label { font-size: 12.5px; font-weight: 600; cursor: text; line-height: 1.3; }
 .num label .hint { display: block; font-size: 11px; font-weight: 500; opacity: .75; }
-.num-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 6px; }
+/* The unit moves under the name when a narrow phone has no room beside it (three boxes in a row). */
+.num-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 0 6px; }
 .num-top .u { margin-top: 1px; }
 .num .row { display: flex; align-items: baseline; gap: 4px; }
 .num input { flex: 1 1 auto; width: 0; min-width: 0; background: transparent; border: 0; outline: none; font-size: 34px; font-weight: 600; letter-spacing: -.03em; color: inherit; padding: 0; line-height: 1.15; -moz-appearance: textfield; appearance: textfield; }
@@ -650,3 +651,10 @@ a.btn, a.signout { text-decoration: none; }
   .g-main h1 { font-size: 26px; }
   .g-sec { padding: 18px 18px 20px; }
 }
+.g-shots { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 28px; }
+.g-shot { margin: 18px auto 6px; width: 240px; max-width: 100%; text-align: center; }
+.g-shots .g-shot { margin-left: 0; margin-right: 0; }
+.g-shot.wide { width: 320px; }
+.g-shot img { display: block; width: 100%; height: auto; border-radius: 22px; border: 1px solid var(--line); box-shadow: 0 14px 30px -18px rgba(16, 24, 32, .45); background: var(--bg); }
+.g-shot figcaption { margin-top: 10px; font-size: 13px; color: var(--muted); }
+.g-shots + p, .g-shot + p, .g-shot + .g-tip { margin-top: 16px; }

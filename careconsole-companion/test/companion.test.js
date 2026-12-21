@@ -547,6 +547,18 @@ await test('user guide: served, cached offline, linked from the app, and quoting
   assert.ok((appJs.match(/href: 'guide\.html'/g) ?? []).length >= 2, 'app.js should link to the guide from sign-in and Account');
   assert.match(read('../public/index.html'), /href="guide\.html"/);
   assert.match(read('../public/sw.js'), /'guide\.html'/);
+  // Screenshots (npm run guide:shots): each one is served and described, and none sits unused.
+  const { readdirSync } = await import('node:fs');
+  const imgs = [...guide.matchAll(/<img\b[^>]*>/g)].map((m) => m[0]).filter((tag) => /src="guide\//.test(tag));
+  assert.ok(imgs.length >= 8, 'the guide should show its screenshots');
+  for (const tag of imgs) {
+    const src = tag.match(/src="([^"]+)"/)[1];
+    assert.match(tag, /alt="[^"]{20,}"/, `${src} needs a description (alt text)`);
+    assert.match(tag, /width="\d+" height="\d+"/, `${src} needs its width and height`);
+    assert.equal((await fetch(`${app.url}/${src}`)).status, 200, src);
+  }
+  const used = new Set(imgs.map((tag) => tag.match(/src="guide\/([^"]+)"/)[1]));
+  for (const file of readdirSync(new URL('../public/guide/', import.meta.url))) assert.ok(used.has(file), `public/guide/${file} isn't used in the guide`);
   // The names it quotes are the app's own.
   const shown = appJs + read('../src/fields.js') + read('../public/index.html');
   for (const label of GUIDE_LABELS) {
