@@ -301,11 +301,15 @@ await test('the page itself: sign in and complete the session in a browser', asy
     await page.getByRole('heading', { name: 'Today’s check-in' }).waitFor();
     await page.getByRole('button', { name: 'Start check-in' }).click();
 
+    let recapOnLastStep = null;
     for (let i = 0; i < 60; i++) {
       await page.waitForFunction(() => ![...document.querySelectorAll('button')].some((b) => b.disabled));
       if (await page.getByRole('heading', { name: 'Saved' }).count()) break;
       const finish = page.getByRole('button', { name: 'Finish and sign out' });
       if (await finish.count()) {
+        // The check-in summary shows on the last step, before signing out.
+        await page.locator('.recap-text').waitFor();
+        recapOnLastStep = await page.locator('.recap').innerText();
         await finish.click();
         continue;
       }
@@ -327,15 +331,20 @@ await test('the page itself: sign in and complete the session in a browser', asy
     }
     await page.getByRole('heading', { name: 'Saved' }).waitFor();
     assert.equal(await page.locator('#signout').isVisible(), false);
-    // The check-in summary (this server has no Claude, so the plain one built from the facts).
-    await page.locator('.recap-text').waitFor();
-    assert.match(await page.locator('.recap').innerText(), /Your check-in summary\s+Your check-in is saved: you answered 11 questions and recorded your blood pressure\./);
+    // The check-in summary (this server has no Claude, so the plain one built from the facts) was on the
+    // last step, and isn't repeated after signing out.
+    const plain = /Your check-in summary\s+Today you answered 11 questions and recorded your blood pressure\./;
+    assert.match(recapOnLastStep ?? '', plain);
+    assert.equal(await page.locator('.recap').count(), 0, 'no summary on the Saved page');
 
-    // Sign in again: today is done, so review the reading just entered.
+    // Sign in again: today is done, and the summary is back with "All done for today".
     await page.getByRole('button', { name: 'Sign in again' }).click();
     await page.getByLabel('Username').fill('ui-user');
     await page.getByLabel('Password').fill('x');
     await page.getByRole('button', { name: 'Sign in' }).click();
+    await page.locator('.hero .recap-text').waitFor();
+    assert.match(await page.locator('.hero').innerText(), /All done for today[\s\S]*Your check-in summary\s+Today you answered 11 questions/);
+    // Review the reading just entered.
     await page.getByRole('button', { name: 'Readings', exact: true }).click();
     await page.getByRole('heading', { name: 'Your readings' }).waitFor();
     const bpCard = page.locator('.card.readings', { hasText: 'Blood pressure' });
@@ -755,7 +764,7 @@ await test('summary facts: readings against the patient’s usual, weight change
   // No history at all: nothing to compare, and the plain summary still reads well.
   assert.ok(compareReadings(emptyRecord(), today).every((c) => c.level === 'first'));
   const plain = fallbackRecap(rec, today);
-  assert.equal(plain.summary, 'Your check-in is saved: you answered 2 questions and recorded your blood pressure and weight.');
+  assert.equal(plain.summary, 'Today you answered 2 questions and recorded your blood pressure and weight.');
   assert.equal(plain.important, 'Blood pressure (systolic): 168 mmHg today, well above your usual. Your care team can see this reading; contact them if you feel unwell.');
   assert.equal(fallbackRecap(emptyRecord(), today).important, '');
 });
@@ -800,7 +809,7 @@ await test('summary from Claude: request shape, and a plain summary whenever Cla
   assert.deepEqual([r.summary.length, r.important.length], [700, 320], 'kept short');
 });
 
-await test('check-in summary through the API: every step kept, sealed record saved, summary written once', async () => {
+await test('check-in summary through the API: written on the last step, saved sealed, given back after signing in again', async () => {
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const rows = new Map(); // patient -> sealed record, so the test can look inside
   const recordStore = { get: async (p) => rows.get(p) ?? null, put: async (p, s) => void rows.set(p, s) };
@@ -816,22 +825,37 @@ await test('check-in summary through the API: every step kept, sealed record sav
   try {
     const c = new Client(api.url);
     await c.req('POST', '/api/signin', { username: 'recap-1', password: 'x', tz });
+    assert.equal((await c.req('POST', '/api/recap', {})).status, 404, 'nothing to summarize before the check-in');
+    // Answer every question: the closing page arrives with the summary ready to be asked for, still signed in.
     let last;
-    for (let i = 0; i < 60 && c.screen.kind !== 'finished'; i++) last = await c.act(answerFor(c.screen));
-    assert.equal(last.screen.kind, 'finished');
+    for (let i = 0; i < 60 && c.screen.kind !== 'end'; i++) last = await c.act(answerFor(c.screen));
+    assert.equal(last.screen.kind, 'end');
     assert.equal(last.recap, 'pending');
 
     let r = await c.req('POST', '/api/recap', {});
     assert.equal(r.status, 200);
     assert.deepEqual(r.recap, { summary: 'Nice work today.', important: '', by: 'ai' });
     assert.equal(calls.length, 1);
+    r = await c.req('POST', '/api/recap', {});
+    assert.deepEqual([r.status, r.recap?.summary, calls.length], [200, 'Nice work today.', 1], 'asked again: the saved one, not rewritten');
+
+    // Finishing signs out with no summary to wait for; signing in again later that day brings it back.
+    const fin = await c.act({ action: 'finish' });
+    assert.equal(fin.screen.kind, 'finished');
+    assert.equal(fin.recap, undefined);
+    assert.equal((await c.req('POST', '/api/recap', {})).status, 401, 'signed out');
+    const again = new Client(api.url);
+    await again.req('POST', '/api/signin', { username: 'recap-1', password: 'x', tz });
+    assert.equal(again.screen.kind, 'done-today');
+    r = await again.req('POST', '/api/recap', {});
+    assert.deepEqual([r.status, r.recap?.summary, calls.length], [200, 'Nice work today.', 1]);
     const input = calls[0].messages[0].content;
     assert.match(input, /Question: Were you able to take a Blood Pressure reading today\? Answer: Yes/);
     assert.match(input, /Question: Is there anything that you need to speak to your Care Coordinator about\? Answer: No/);
     assert.match(input, /Education\/message: Wash your hands often/);
     assert.match(input, new RegExp(`Reading entered: Blood pressure systolic 121 mmHg, diastolic 79 mmHg, pulse 68 bpm at ${HOUR_AGO.replace('T', ' ')}`));
     assert.doesNotMatch(input, /recap-1/, 'no username goes to Claude');
-    assert.equal((await c.req('POST', '/api/recap', {})).status, 404, 'only once; the session is gone');
+    assert.match(input, /Closing message: Thank you/, 'the closing page is part of the check-in');
 
     // The record: sealed (unreadable without the key), with the check-in, its reading and the summary.
     assert.equal(rows.size, 1);

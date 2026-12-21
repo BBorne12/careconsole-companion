@@ -29,8 +29,9 @@ let target = null;
 let streak = null; // the check-in streak (counted by the server; see src/streak.js)
 let streakLoading = null;
 let celebrate = false; // today's check-in was just finished: the "Saved" page celebrates the streak
-let recap = null; // the summary of the check-in just finished: { loading } | { summary, important, by } | { failed }
-let recapEl = null; // its card on the "Saved" page, redrawn when the summary arrives
+let recap = null; // today's check-in summary: { loading } | { summary, important, by } | { failed }
+let recapEl = null; // its card (last check-in step, or Home's "All done for today"), redrawn when it arrives
+let recapInflight = null; // asking the server for it (uses the session, like the readings summary)
 
 const ORDER = ['bloodPressure', 'glucose', 'weight', 'oxygen', 'temperature', 'peakFlow', 'steps', 'pain'];
 const QUICK = [['bloodPressure', 'Blood pressure'], ['weight', 'Weight'], ['glucose', 'Glucose'], ['oxygen', 'Oxygen']];
@@ -287,6 +288,7 @@ async function send(body, button, busyLabel = 'Saving…') {
   app.querySelectorAll('button').forEach((b) => (b.disabled = true));
   if (button) button.textContent = busyLabel;
   if (inflight) await inflight; // a background summary is using the session; go right after it
+  if (recapInflight) await recapInflight; // so is the check-in summary
   const r = await api('POST', '/act', { screenId: current.id, ...body })
     .catch(() => ({ status: 0, problems: ['Couldn’t reach this site. Check your connection.'] }));
   busy = false;
@@ -297,7 +299,7 @@ async function send(body, button, busyLabel = 'Saving…') {
       streak = r.streak;
       celebrate = body.action === 'finish' && r.screen?.kind === 'finished';
     }
-    if (r.recap === 'pending') loadRecap(); // the check-in just finished: ask for its summary
+    if (r.recap === 'pending') loadRecap(); // every question is answered: ask for the summary
     renderScreen(r.screen);
     return true;
   }
@@ -310,15 +312,25 @@ async function send(body, button, busyLabel = 'Saving…') {
   return false;
 }
 
-/** The short summary of the check-in just finished (written on the server; see src/recap.js). */
-function loadRecap() {
-  recap = { loading: true };
-  api('POST', '/recap', {})
-    .then((r) => (recap = r?.status === 200 && r.recap?.summary ? r.recap : { failed: true }))
-    .catch(() => (recap = { failed: true }))
-    .finally(() => {
-      if (recapEl?.isConnected) recapEl.replaceWith(recapCard());
-    });
+/**
+ * Today's check-in summary (written on the server; see src/recap.js). Right after the last question it's
+ * written while the patient waits ("Writing your summary…"); `quiet` is for Home after signing in again,
+ * where the saved one is fetched and only shown if there is one.
+ */
+function loadRecap({ quiet = false } = {}) {
+  if (recapInflight) return recapInflight;
+  recap = quiet ? null : { loading: true };
+  if (recapEl?.isConnected) recapEl.replaceWith(recapCard());
+  recapInflight = (async () => {
+    if (inflight) await inflight.catch(() => {}); // the readings summary is using the session; go after it
+    const r = await api('POST', '/recap', {}).catch(() => null);
+    recap = r?.status === 200 && r.recap?.summary ? r.recap : { failed: true };
+  })().finally(() => {
+    recapInflight = null;
+    if (recapEl?.isConnected) recapEl.replaceWith(recapCard());
+    else if (quiet && recap.summary && !busy && view === null && current?.kind === 'done-today') draw();
+  });
+  return recapInflight;
 }
 
 function recapCard() {
@@ -342,6 +354,7 @@ function recapCard() {
 function loadSummary() {
   if (inflight || current?.kind !== 'done-today' || !current.canReview || (summary && !summaryStale)) return;
   inflight = (async () => {
+    if (recapInflight) await recapInflight.catch(() => {}); // the check-in summary is using the session
     const r = await api('POST', '/act', { screenId: current.id, action: 'summary' }).catch(() => null);
     summaryStale = false;
     if (r?.status === 200 && r.summary) summary = r.summary;
@@ -388,6 +401,9 @@ function renderScreen(s, problems = [], previous = null) {
     if (tile) queueMicrotask(() => send({ action: 'tile', tileId: tile.id }, null, 'Opening…'));
   }
   if (s.kind === 'done-today') loadSummary();
+  // Today's summary: on the last step (e.g. after a reload there), and next to "All done for today".
+  if (!recap && s.kind === 'end') loadRecap();
+  if (!recap && s.kind === 'done-today') loadRecap({ quiet: true });
   // The readings summary brings the streak with it; otherwise ask for it.
   if (!streak && (s.kind === 'start' || (s.kind === 'done-today' && !s.canReview))) loadStreak();
 }
@@ -444,6 +460,7 @@ function homeView(s) {
       h('div', { class: 'k' }, 'Daily check-in'),
       h('h2', {}, 'All done for today'),
       h('p', {}, 'Your care team can see today’s check-in. You can still add a reading any time.'),
+      recap ? recapCard() : null,
       h('div', { class: 'row' },
         h('button', { type: 'button', class: 'btn white', onclick: () => goTab('add') }, svg(ICON.plus), 'Add a reading'),
         s.canReview ? h('button', { type: 'button', class: 'btn ghost', onclick: () => goTab('readings') }, 'See readings') : null));
@@ -1257,6 +1274,7 @@ const FOCUS_RENDER = {
         h('h1', {}, 'Check-in complete'),
         // CareConsole's own "click the OK button" line would contradict the button here.
         paragraphs((s.text || '').split('\n').filter((l) => !/click the OK button/i.test(l)).join('\n'))),
+      recap ? recapCard() : null,
       streak && !streak.doneToday
         ? h('p', { class: 'fz-streak' }, svg(ICON.flame),
             streak.ifToday === 1 ? 'Finishing starts your streak.' : `Finishing makes it a ${streak.ifToday}-day streak.`)
@@ -1381,7 +1399,7 @@ function monitorTime(t, earliest) {
 
 // ---------------------------------------------------------------- bare pages
 
-function bareCard(title, lead, button, extra = null, below = null) {
+function bareCard(title, lead, button, extra = null) {
   return h('div', { class: 'auth' },
     h('section', { class: 'auth-brand' },
       h('img', { class: 'logo', src: 'logo.png', alt: '' }),
@@ -1393,7 +1411,6 @@ function bareCard(title, lead, button, extra = null, below = null) {
       extra,
       h('h1', {}, title),
       h('p', { class: 'sub' }, lead),
-      below,
       button,
       emergency()));
 }
@@ -1401,8 +1418,7 @@ function bareCard(title, lead, button, extra = null, below = null) {
 const BARE = {
   finished: () => bareCard('Saved', 'Today’s check-in is saved in CareConsole, and you’ve been signed out.',
     h('button', { type: 'button', class: 'btn primary', onclick: () => renderSignIn() }, 'Sign in again'),
-    celebrate && streak?.count ? celebration(streak) : null,
-    recap ? recapCard() : null),
+    celebrate && streak?.count ? celebration(streak) : null),
   'signed-out': () => bareCard('Signed out', 'CareConsole signed you out.',
     h('button', { type: 'button', class: 'btn primary', onclick: () => renderSignIn() }, 'Sign in again')),
 };

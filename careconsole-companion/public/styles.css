@@ -599,15 +599,16 @@ body[data-layout="focus"] { background: #18587d; }
 .ble-log-text { margin-top: 8px; max-height: 180px; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 11.5px/1.5 ui-monospace, Consolas, monospace; color: var(--ink-2); background: var(--bg); border-radius: 10px; padding: 10px; }
 .ble-log .btn.link { padding: 8px 2px 2px; font-size: 13px; }
 
-/* The summary of the check-in just finished ("Saved" page). */
-.recap { background: var(--cyan-bg); border-radius: 18px; padding: 16px 18px; margin: -8px 0 22px; text-align: left; }
-.recap h2 { font-size: 14px; font-weight: 600; color: var(--cyan-ink); margin: 0 0 8px; }
-.recap-text { font-size: 15px; line-height: 1.6; color: var(--ink); margin: 0; }
-.recap-important { display: flex; gap: 10px; align-items: flex-start; margin: 12px 0 0; padding: 10px 12px; background: #fff; border-radius: 12px; font-size: 14px; line-height: 1.55; color: var(--ink); }
+/* Today's check-in summary: on the "Check-in complete" step and in Home's "All done for today" card.
+   Both sit on the brand gradient, so it's a light glass panel with white text. */
+.recap { position: relative; z-index: 1; margin-top: 18px; max-width: 62ch; padding: 14px 16px; border-radius: 18px; background: rgba(255, 255, 255, .14); border: 1px solid rgba(255, 255, 255, .28); color: #fff; text-align: left; }
+.recap h2, .hero .recap h2 { font-size: 13px; font-weight: 600; letter-spacing: .02em; line-height: 1.4; margin: 0 0 6px; opacity: .9; }
+.recap .recap-text { font-size: 15px; line-height: 1.55; margin: 0; opacity: 1; max-width: none; }
+.recap .recap-important { display: flex; gap: 10px; align-items: flex-start; margin: 12px 0 0; padding: 10px 12px; background: #fff; border-radius: 12px; font-size: 14px; line-height: 1.5; color: var(--ink); opacity: 1; max-width: none; }
 .recap-important svg { flex: none; width: 18px; height: 18px; margin-top: 2px; color: var(--cyan-ink); }
-.recap-note { font-size: 12px; color: var(--muted); margin: 10px 0 0; line-height: 1.5; }
-.recap-wait { display: flex; align-items: center; gap: 10px; color: var(--ink-2); font-size: 14px; margin: 0; }
-.recap .spin { width: 16px; height: 16px; border-radius: 50%; border: 2px solid rgba(27, 104, 144, .25); border-top-color: var(--cyan-ink); animation: spin .9s linear infinite; flex: none; }
+.recap .recap-note { font-size: 12px; line-height: 1.5; margin: 10px 0 0; opacity: .8; max-width: none; }
+.recap .recap-wait { display: flex; align-items: center; gap: 10px; font-size: 14px; margin: 0; opacity: .92; max-width: none; }
+.recap .spin { width: 16px; height: 16px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, .35); border-top-color: #fff; animation: spin .9s linear infinite; flex: none; }
 @media (prefers-reduced-motion: reduce) { .recap .spin { animation-duration: 2.4s; } }
 
 /* ------------------------------------------------------------------ user guide (guide.html) */

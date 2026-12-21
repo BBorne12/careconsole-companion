@@ -204,7 +204,7 @@ export function recapInput(record, checkin) {
 export function fallbackRecap(record, checkin) {
   const questions = checkin.steps.filter((s) => s.t === 'choice').length;
   const kinds = [...new Set(todaysReadings(checkin).map((r) => TITLE[r.k].replace(' (yesterday)', '').toLowerCase()))];
-  const parts = [`Your check-in is saved: you answered ${plural(questions, 'question')}${kinds.length ? ` and recorded your ${kinds.length > 1 ? `${kinds.slice(0, -1).join(', ')} and ${kinds.at(-1)}` : kinds[0]}` : ''}.`];
+  const parts = [`Today you answered ${plural(questions, 'question')}${kinds.length ? ` and recorded your ${kinds.length > 1 ? `${kinds.slice(0, -1).join(', ')} and ${kinds.at(-1)}` : kinds[0]}` : ''}.`];
   const comps = compareReadings(record, checkin).filter((c) => c.level !== 'first');
   const off = comps.filter((c) => c.level !== 'usual');
   if (comps.length && !off.length) parts.push('Your readings today are within your usual range.');

@@ -86,6 +86,7 @@ try {
     if (await page.getByRole('heading', { name: 'Saved' }).count()) break;
     const finish = page.getByRole('button', { name: 'Finish and sign out' });
     if (await finish.count()) {
+      await page.locator('.recap-text').waitFor(); // the summary, written on the last step
       await shot('complete');
       await finish.click();
       continue;
@@ -113,16 +114,20 @@ try {
     }
     await page.locator('button.primary').click();
   }
-  await page.locator('.recap-text').waitFor();
-  await page.locator('.celebrate').evaluate((el) => el.getAnimations({ subtree: true }).forEach((a) => a.finish()));
-  await shot('summary', page, { fullPage: true });
+  // Signed in again the same day: Home shows the summary with "All done for today".
+  await page.getByRole('heading', { name: 'Saved' }).waitFor();
+  await page.getByRole('button', { name: 'Sign in again' }).click();
+  await signIn('guide-sample');
+  await page.locator('.hero .recap-text').waitFor();
+  await idle();
+  await shot('home-done');
+  await page.locator('nav.tabs [data-tab="account"]').click();
+  await page.locator('.acct').getByRole('button', { name: 'Sign out' }).click();
 
   // A patient with four weeks of readings who has checked in today: Home, Readings, Add, Account.
-  await page.getByRole('button', { name: 'Sign in again' }).click();
   await signIn('history');
   await page.locator('.tiles .tile:not(.skeleton)').first().waitFor();
   await idle();
-  await shot('home-done');
   await closeUp('latest-readings', '.a-tiles');
 
   await page.locator('nav.tabs [data-tab="readings"]').click();

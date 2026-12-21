@@ -42,8 +42,10 @@
 // A record store keeps each patient's record (every reading seen and every finished check-in, see
 // src/record.js), sealed with the server's record key:
 //   get(patient) -> sealed text | null    put(patient, sealed) -> void
-// After the check-in is finished:
+// Once the last question is answered (CareConsole shows its closing "end" page), or later the same day:
 //   POST /recap    -> { recap: { summary, important, by: 'ai'|'fallback' } }   a short summary (src/recap.js)
+// It's written while the patient is still signed in, saved with the check-in in the record, and given back
+// again for the rest of the day (the Home screen shows it next to "All done for today").
 
 import { CareConsole, CareConsoleError, SignInError } from 'careconsole-runner/src/client.js';
 import { readScreen, act, pageErrors, StepProblem } from './screens.js';
@@ -57,7 +59,6 @@ import { writeRecap, todaysReadings, RECAP_MODEL } from './recap.js';
 const MAX_BODY = 32 * 1024;
 const IDLE_MS = 12 * 60 * 1000; // CareConsole signs patients out after ~13 minutes idle
 const LEASE_MS = 90 * 1000; // longest one step may hold a session
-const RECAP_MS = 5 * 60 * 1000; // how long a finished check-in waits for its summary to be asked for
 const MAX_STEPS = 200; // per check-in
 
 const API_HEADERS = {
@@ -278,28 +279,32 @@ export function createApi({
         return json(200, { streak: await streakFor(saved.patient, saved.tz, done ? [todayIn(saved.tz)] : []) });
       }
 
-      // The summary of the check-in just finished. Asked for right after the finishing step; the session is
-      // kept a few minutes for it (CareConsole has already signed out) and ended once it's written.
+      // Today's check-in summary. Right after the last question it's written from the check-in just answered;
+      // later the same day (signed in again) it's the one saved in the record, written now if it never was.
       if (request.method === 'POST' && route === '/recap') {
+        const none = () => json(404, { problems: ['There’s no check-in summary for today yet.'] });
         const claimed = await store.claim(id, later(LEASE_MS), new Date().toISOString());
         if (claimed === 'busy') return json(409, { problems: ['Still working on your last answer…'] });
-        if (!claimed) return json(404, { problems: ['There’s no check-in summary to write right now.'] });
+        if (!claimed) return json(401, { problems: ['Please sign in.'], signedOut: true });
         const saved = await unseal(token, id, claimed.data);
-        const finished = saved.recapPending ?? null;
-        const signedOut = readScreen(client(saved)).screen.kind === 'signed-out';
         try {
-          if (!finished) return json(404, { problems: ['There’s no check-in summary to write right now.'] });
           const record = recordsOn && saved.patient ? await loadRecord(saved.patient).catch(() => null) : null;
-          const recap = await writeRecap({ ai, model: recapModel, record: record ?? emptyRecord(), checkin: finished, log });
+          let checkin = saved.recapPending ?? null;
+          if (!checkin) {
+            const today = record?.checkins.find((c) => c.date === todayIn(saved.tz));
+            if (today?.recap) return json(200, { recap: today.recap });
+            checkin = today ?? null;
+          }
+          if (!checkin) return none();
+          const recap = await writeRecap({ ai, model: recapModel, record: record ?? emptyRecord(), checkin, log });
           await updateRecord(saved.patient, (r) => {
-            const c = r.checkins.find((x) => x.date === finished.date);
+            const c = r.checkins.find((x) => x.date === checkin.date);
             if (!c) return false;
             c.recap = recap;
           });
           return json(200, { recap });
         } finally {
-          if (signedOut) await store.remove(id);
-          else await store.release(id, await seal(token, id, { ...saved, recapPending: null }), later(IDLE_MS));
+          await store.release(id, await seal(token, id, { ...saved, recapPending: null }), later(IDLE_MS));
         }
       }
 
@@ -324,8 +329,7 @@ export function createApi({
         const saved = await unseal(token, id, claimed.data);
         const cc = client(saved);
         let keep = true; // save the session again when done (false once CareConsole has signed out)
-        let ttl = IDLE_MS;
-        // Today's check-in so far (kept sealed with the session), and a finished one waiting for its summary.
+        // Today's check-in so far (kept sealed with the session), and a complete one waiting for its summary.
         let checkin = saved.checkin ?? null;
         let recapPending = saved.recapPending ?? null;
         try {
@@ -371,8 +375,9 @@ export function createApi({
           // The patient record: today's check-in step by step (sealed with the session until it's finished),
           // readings added after the check-in, and whatever Review My Vitals shows.
           if (!errs.length) {
+            // (The closing "end" page is added when it appears; see below.)
             if (kind === 'start') checkin = { date: todayIn(saved.tz), steps: [] };
-            else if (['info', 'choice', 'end'].includes(kind) || (kind === 'entry' && !before.screen.extra && body.action === 'save')) {
+            else if (['info', 'choice'].includes(kind) || (kind === 'entry' && !before.screen.extra && body.action === 'save')) {
               checkin ??= { date: todayIn(saved.tz), steps: [], partial: true }; // signed in partway through
               const readings = kind === 'entry' ? entryReadings(before.screen.vital, body, saved.tz, 'check-in') : undefined;
               const step = stepFor(before.screen, body, readings);
@@ -393,28 +398,34 @@ export function createApi({
 
           let streak;
           let recap;
-          if (kind === 'end' || (after.screen.kind === 'done-today' && kind !== 'done-today')) {
+          // Every question is answered once CareConsole shows its closing page (or goes straight to "done for
+          // today"): the check-in goes into the record and its summary can be asked for (POST /recap) while the
+          // patient is still signed in. Finishing on the closing page then only marks the day done.
+          const reachedEnd = after.screen.kind === 'end' && kind !== 'end';
+          const reachedDone = after.screen.kind === 'done-today' && kind !== 'done-today';
+          if (kind === 'end' || reachedDone) {
             markDone(saved.patient);
             streak = await streakFor(saved.patient, saved.tz, [todayIn(saved.tz)]);
-            // The check-in is finished: into the record it goes, and its summary can be asked for (POST /recap).
-            if (checkin?.steps.length) {
-              const finished = { date: checkin.date, finished: localParts(now(), tzOf(saved.tz)).time, steps: checkin.steps };
-              if (checkin.partial) finished.partial = true;
-              await updateRecord(saved.patient, (r) => {
-                mergeReadings(r, todaysReadings(finished));
-                addCheckin(r, finished);
-              });
-              recapPending = finished;
-              recap = 'pending';
-            }
-            checkin = null;
           }
+          if ((reachedEnd || reachedDone) && checkin?.steps.length) {
+            if (reachedEnd) {
+              const step = stepFor(after.screen, {});
+              if (step && checkin.steps.length < MAX_STEPS) checkin.steps.push(step);
+            }
+            const complete = { date: checkin.date, finished: localParts(now(), tzOf(saved.tz)).time, steps: checkin.steps };
+            if (checkin.partial) complete.partial = true;
+            await updateRecord(saved.patient, (r) => {
+              mergeReadings(r, todaysReadings(complete));
+              addCheckin(r, complete);
+            });
+            recapPending = complete;
+            recap = 'pending';
+          }
+          if (reachedEnd || reachedDone || kind === 'end') checkin = null;
           if (after.screen.kind === 'signed-out') {
-            // Kept a few minutes more only to answer POST /recap; CareConsole itself has signed out.
-            if (recapPending) ttl = RECAP_MS;
-            else keep = false;
+            keep = false;
             log(`step done (${kind}) → signed out`);
-            return json(200, { screen: { kind: kind === 'end' ? 'finished' : 'signed-out', id: null }, streak, recap });
+            return json(200, { screen: { kind: kind === 'end' ? 'finished' : 'signed-out', id: null }, streak });
           }
           const summary = kind === 'done-today' && result?.summary ? result.summary : undefined;
           if (summary) {
@@ -433,7 +444,7 @@ export function createApi({
           if (keep) {
             await store.release(id, await seal(token, id, {
               ...cc.state(), patient: saved.patient ?? null, tz: saved.tz ?? null, checkin, recapPending,
-            }), later(ttl));
+            }), later(IDLE_MS));
           } else await store.remove(id);
         }
       }
