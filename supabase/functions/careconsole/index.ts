@@ -10,7 +10,8 @@
 //   CARECONSOLE_PUBLIC_URL       the site address push services may contact about notifications; default https://ccweb.benborne.net
 //   CARECONSOLE_RECORD_KEY       random secret (32+ characters) that patient records are sealed with; without it no
 //                                records are kept (table careconsole_records, see careconsole_records.sql)
-//   CARECONSOLE_ANTHROPIC_API_KEY  Claude API key for the end-of-check-in summary; without it a plain summary is shown
+//   CARECONSOLE_ANTHROPIC_API_KEY  Claude API key for the end-of-check-in summary; if unset, the project's shared
+//                                ANTHROPIC_API_KEY is used; with neither, a plain summary is shown
 
 import Anthropic from "npm:@anthropic-ai/sdk";
 import { createClient } from "npm:@supabase/supabase-js@2";
@@ -155,7 +156,8 @@ const recordKey = Deno.env.get("CARECONSOLE_RECORD_KEY") ?? "";
 if (recordKey && recordKey.length < 32) console.log("CARECONSOLE_RECORD_KEY is too short (32+ characters); records are off");
 
 // The end-of-check-in summary (careconsole-companion/src/recap.js).
-const anthropicKey = Deno.env.get("CARECONSOLE_ANTHROPIC_API_KEY");
+// Its own key if set, otherwise the project's shared ANTHROPIC_API_KEY (read only, never changed).
+const anthropicKey = Deno.env.get("CARECONSOLE_ANTHROPIC_API_KEY") || Deno.env.get("ANTHROPIC_API_KEY");
 const ai = anthropicKey ? new Anthropic({ apiKey: anthropicKey }).messages : null;
 
 const handle = createApi({
