@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#f5f8fa">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <title>CareConsole · User guide</title>
+  <link rel="preload" href="fonts/poppins-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/poppins-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="styles.css">
+  <script src="boot.js"></script>
+</head>
+<!--
+  The patient user guide. Keep it in step with the app: when anything a patient sees or does changes
+  (public/app.js, ble.js, device.js, or what the server sends), update the matching section here, add a line
+  to "What's new", and change the "Last updated" date. Button and page names are written exactly as the app
+  shows them; test/companion.test.js checks the ones listed in GUIDE_LABELS still match.
+-->
+<body data-layout="guide">
+  <header class="g-top">
+    <a href="./" aria-label="CareConsole home"><img class="logo" src="logo.png" alt="CareConsole" width="250" height="50"></a>
+    <a class="btn secondary g-back" href="./">Back to the app</a>
+  </header>
+
+  <main class="g-main" id="top">
+    <h1>User guide</h1>
+    <p class="g-sub">How to use the CareConsole daily check-in. Last updated <time datetime="2026-12-21">December 21, 2026</time>.</p>
+
+    <p class="g-alert"><strong>If you are experiencing an emergency, call 911.</strong> This site is not watched in real time. Your Care Coordinator may reach out based on your answers; this can take up to three days.</p>
+
+    <nav class="card g-toc" aria-label="In this guide">
+      <h2>In this guide</h2>
+      <ol>
+        <li><a href="#start">Signing in</a></li>
+        <li><a href="#checkin">Your daily check-in</a></li>
+        <li><a href="#entering">Entering a reading</a></li>
+        <li><a href="#summary">Your check-in summary</a></li>
+        <li><a href="#home">The Home screen</a></li>
+        <li><a href="#readings">Your readings</a></li>
+        <li><a href="#add">Adding a reading later</a></li>
+        <li><a href="#streak">Streaks and badges</a></li>
+        <li><a href="#monitor">Blood pressure monitor</a></li>
+        <li><a href="#install">Installing the app</a></li>
+        <li><a href="#reminders">Daily reminders</a></li>
+        <li><a href="#privacy">Your information</a></li>
+        <li><a href="#help">If something goes wrong</a></li>
+        <li><a href="#new">What’s new</a></li>
+      </ol>
+    </nav>
+
+    <section class="card g-sec" id="start">
+      <h2>Signing in</h2>
+      <p>This site is a new design for CareConsole’s daily check-in. Everything you enter is sent through CareConsole’s own pages, so your care team sees it in CareConsole just like before.</p>
+      <ol class="steps">
+        <li><span>Open the site and enter your CareConsole <b>Username</b> and <b>Password</b>. They’re the same ones you use on the regular CareConsole site.</span></li>
+        <li><span>Tap <b>Sign in</b>.</span></li>
+      </ol>
+      <p>Your password is only used to sign you in to CareConsole. It isn’t saved.</p>
+      <p class="g-tip">If you see a <b>Test mode</b> label at the top, you’re using a practice CareConsole. Nothing you enter there reaches a real care team.</p>
+    </section>
+
+    <section class="card g-sec" id="checkin">
+      <h2>Your daily check-in</h2>
+      <p>The check-in takes about two minutes. You’ll see one question at a time.</p>
+      <ol class="steps">
+        <li><span>On the Home screen, tap <b>Start check-in</b>.</span></li>
+        <li><span>Read each message and question. Choose your answer, then tap <b>Next</b>. On a computer you can also press <b>Enter</b>.</span></li>
+        <li><span>When you’re asked for a reading, such as your blood pressure, type it in and tap <b>Save and continue</b>. See <a href="#entering">Entering a reading</a>.</span></li>
+        <li><span>At the end you’ll see <b>Check-in complete</b>. Tap <b>Finish and sign out</b>. This saves today’s check-in in CareConsole and signs you out.</span></li>
+      </ol>
+      <p>The bar at the top shows how far along you are, and each question shows which part you’re on (for example, “Part 2 of 4 · Question 3”).</p>
+      <p>Your answers are sent to CareConsole as you go. If you need to stop partway, tap <b>Sign out</b> at the top, then sign in again later to continue.</p>
+    </section>
+
+    <section class="card g-sec" id="entering">
+      <h2>Entering a reading</h2>
+      <ul class="g-list">
+        <li>Type each number in its box. Blood pressure has three: <b>Systolic</b> (top number), <b>Diastolic</b> (bottom number) and <b>Pulse</b>.</li>
+        <li><b>Taken at</b> is filled in with the current time. Change it if you took the reading earlier.</li>
+        <li>For <b>Blood glucose</b> (blood sugar), choose <b>Before a meal</b> or <b>After a meal</b>.</li>
+        <li>Took more than one reading? Tap <b>Add another reading</b>. To take one away, tap <b>Remove</b>.</li>
+        <li>If a number doesn’t look right, a <b>Please check:</b> box explains what to fix. Nothing is saved until it’s fixed.</li>
+      </ul>
+      <p>Have a Bluetooth blood pressure monitor? It can fill in your reading for you. See <a href="#monitor">Blood pressure monitor</a>.</p>
+    </section>
+
+    <section class="card g-sec" id="summary">
+      <h2>Your check-in summary</h2>
+      <p>After you tap <b>Finish and sign out</b>, the <b>Saved</b> page shows <b>Your check-in summary</b>: a few sentences about today’s check-in. It may mention:</p>
+      <ul class="g-list">
+        <li>what you answered today, such as asking for your Care Coordinator to contact you</li>
+        <li>how today’s readings compare with your usual readings</li>
+        <li>answers that are different from your earlier check-ins</li>
+      </ul>
+      <p>If something may need attention, such as a reading well above your usual, it’s shown on its own line with a bell icon.</p>
+      <p>The summary is written automatically by an AI model from today’s answers and readings and your earlier check-ins. <strong>It isn’t medical advice.</strong> Your care team reviews your check-in either way. If you feel unwell, contact your care team, or call 911 in an emergency.</p>
+      <p>The more check-ins you do, the better it can compare. At first it has little history to compare with. Sometimes you’ll see a shorter, plain summary instead. That’s normal.</p>
+    </section>
+
+    <section class="card g-sec" id="home">
+      <h2>The Home screen</h2>
+      <p>Before your check-in, Home shows <b>Today’s check-in</b> and your streak. Once you’re done, it shows <b>All done for today</b>, plus:</p>
+      <ul class="g-list">
+        <li><b>Latest readings</b>: your newest reading of each kind. Tap one to see more in <a href="#readings">Your readings</a>.</li>
+        <li><b>Recent activity</b>: your last few readings.</li>
+        <li><b>Add a reading</b>: buttons to add blood pressure, weight, glucose, oxygen and more.</li>
+      </ul>
+      <p>Under each reading, a small label compares it with your last reading or your recent average, for example “▲ 4 vs last reading”. The arrows only show up or down. They don’t mean good or bad, because the right numbers are different for each person. Your care team will tell you what’s right for you.</p>
+    </section>
+
+    <section class="card g-sec" id="readings">
+      <h2>Your readings</h2>
+      <p>Tap <b>Readings</b> to see what you’ve sent to CareConsole. It opens once today’s check-in is done.</p>
+      <ul class="g-list">
+        <li>Choose <b>7 days</b>, <b>14 days</b> or <b>28 days</b> at the top.</li>
+        <li>Each kind of reading has its own card, with a chart when there are enough readings to show a trend.</li>
+        <li>Tap <b>All readings</b> on a card to see every reading as a list.</li>
+      </ul>
+    </section>
+
+    <section class="card g-sec" id="add">
+      <h2>Adding a reading later</h2>
+      <p>After your check-in, you can send extra readings at any time that day.</p>
+      <ol class="steps">
+        <li><span>Tap <b>Add</b> (or <b>Add a reading</b> on a computer).</span></li>
+        <li><span>Choose the kind of reading.</span></li>
+        <li><span>Enter it and tap <b>Save reading</b>. It goes straight to CareConsole.</span></li>
+      </ol>
+      <p>CareConsole only allows extra readings after today’s check-in is done. Until then, the button tells you to finish your check-in first.</p>
+    </section>
+
+    <section class="card g-sec" id="streak">
+      <h2>Streaks and badges</h2>
+      <p>Your streak counts how many days in a row you’ve checked in. A day counts when you finish your check-in or send a reading. It shows on Home, and you get a little celebration when you finish.</p>
+      <p>The seven dots show your last week:</p>
+      <ul class="g-list">
+        <li>a check mark: you checked in</li>
+        <li>a shield: a grace day covered a missed day</li>
+        <li>an empty dot: a missed day</li>
+      </ul>
+      <p><b>Grace days:</b> one missed day in any seven days is forgiven. It keeps your streak going but doesn’t add to it. Today never breaks your streak. You have until midnight.</p>
+      <p><b>Badges</b> are earned at 3 days, 1 week, 2 weeks, 1 month, 2 months, 100 days, 6 months and 1 year in a row. To see yours, tap <b>Badges</b> on the streak card, or open <b>Account</b>.</p>
+    </section>
+
+    <section class="card g-sec" id="monitor">
+      <h2>Blood pressure monitor</h2>
+      <p>If you have an <b>A&amp;D UA-651BLE</b> blood pressure monitor, it can send readings here over Bluetooth. You can always type your reading in instead.</p>
+
+      <h3>What you need</h3>
+      <ul class="g-list">
+        <li><b>Android phone, Windows PC or Mac:</b> use <b>Chrome</b> or <b>Edge</b>.</li>
+        <li><b>iPhone or iPad:</b> Apple doesn’t let websites use Bluetooth. Use the free <b>Bluefy</b> browser app to open this site, or type your readings in.</li>
+      </ul>
+
+      <h3>Pair it (once per phone or computer)</h3>
+      <ol class="steps">
+        <li><span>Open <b>Account</b>. Under <b>Devices</b>, tap <b>Pair monitor</b>. (You can also tap <b>Pair monitor</b> on the blood pressure question.)</span></li>
+        <li><span>On the monitor, press and hold <b>START</b> until <b>Pr</b> flashes (about 5 seconds), then let go.</span></li>
+        <li><span>Open your phone or computer’s Bluetooth settings and choose the monitor (<b>A&amp;D_UA-651BLE</b> and a code). The monitor shows <b>End</b> when it’s paired. The pairing window tells you where the settings are on your device.</span></li>
+        <li><span>Back in the app, hold <b>START</b> until <b>Pr</b> flashes again, tap <b>Find my monitor</b>, and choose it from the list.</span></li>
+      </ol>
+      <p>The monitor works with one phone or computer at a time. Pairing it with a new one means it stops sending to the old one.</p>
+
+      <h3>Take a reading</h3>
+      <ol class="steps">
+        <li><span>On the blood pressure question, tap <b>Take reading with monitor</b>.</span></li>
+        <li><span>Sit with your back supported and your feet flat. Rest your arm on a table at heart level, with the cuff on your bare upper arm.</span></li>
+        <li><span>Press <b>START</b> on the monitor. If you see a <b>Connect to my monitor</b> button (usually the first reading of each visit), tap it first: a list opens, then press <b>START</b>, choose your monitor as soon as it appears, and tap <b>Pair</b>. That only connects to it. After the first reading, the next ones come in by themselves until you close the app.</span></li>
+        <li><span>Stay still and don’t talk until the numbers show. Your reading appears here and is saved to CareConsole automatically.</span></li>
+      </ol>
+      <p>Connecting can take up to a minute. Keep the monitor close and the screen open. To type the reading instead, tap <b>Cancel and type it in</b>.</p>
+
+      <h3>If it doesn’t work</h3>
+      <ul class="g-list">
+        <li><b>“Your monitor isn’t accepting this phone”</b> (or computer): it was paired with a different device since. Tap <b>Pair my monitor again</b>.</li>
+        <li><b>“No monitor was chosen”:</b> make sure the monitor shows <b>Pr</b>, or has just shown a reading, then try again.</li>
+        <li><b>Bluetooth is off or not allowed:</b> turn Bluetooth on, and allow it for this site in your browser.</li>
+        <li>Still stuck? Open <b>Technical details</b> at the bottom of the window, tap <b>Copy details</b>, and send them to whoever gave you the monitor.</li>
+      </ul>
+      <p>To stop using a monitor on this device, open <b>Account</b> and tap <b>Forget monitor</b>.</p>
+    </section>
+
+    <section class="card g-sec" id="install">
+      <h2>Installing the app</h2>
+      <p>Installing puts CareConsole on your home screen, desktop or taskbar so you can check in with one tap. It also lets you get daily reminders. Tap <b>Install the app on this device</b> on the sign-in page, or <b>Install CareConsole</b> in <b>Account</b>, and follow the steps for your device. In short:</p>
+      <ul class="g-list">
+        <li><b>iPhone or iPad (Safari):</b> tap <b>Share</b>, then <b>Add to Home Screen</b>, then <b>Add</b>.</li>
+        <li><b>Android (Chrome):</b> tap the <b>⋮</b> menu, then <b>Install app</b> (or <b>Add to Home screen</b>).</li>
+        <li><b>Windows or Mac (Chrome or Edge):</b> click the install icon at the right end of the address bar, then <b>Install</b>.</li>
+        <li><b>Mac (Safari):</b> choose <b>File › Add to Dock</b>.</li>
+      </ul>
+      <p>Firefox can’t install sites as apps on a computer. Use Chrome or Edge instead.</p>
+    </section>
+
+    <section class="card g-sec" id="reminders">
+      <h2>Daily reminders</h2>
+      <p>Get a notification each day at a time you choose. It’s skipped on days you’ve already checked in.</p>
+      <ol class="steps">
+        <li><span>Open <b>Account</b> and find <b>Daily reminder</b>.</span></li>
+        <li><span>Pick a time next to <b>Remind me at</b>.</span></li>
+        <li><span>Tap <b>Turn on reminders</b>, and allow notifications when your device asks.</span></li>
+      </ol>
+      <p>Reminders are set for each device separately. To change the time, pick a new one and tap <b>Save time</b>. <b>Send a test</b> checks that notifications arrive. <b>Turn off</b> stops them on this device.</p>
+      <ul class="g-list">
+        <li><b>iPhone and iPad:</b> reminders only work after you <a href="#install">add CareConsole to your Home Screen</a> and open it from there.</li>
+        <li><b>“Notifications are blocked”:</b> allow notifications for CareConsole in your browser or phone settings, then come back to <b>Account</b>.</li>
+      </ul>
+    </section>
+
+    <section class="card g-sec" id="privacy">
+      <h2>Your information</h2>
+      <ul class="g-list">
+        <li>Your answers and readings are saved in <b>CareConsole</b>, the same as on the regular site.</li>
+        <li>Your password is only used to sign you in, and isn’t saved.</li>
+        <li>Your sign-in lasts only while this tab or app window is open. Closing it or tapping <b>Sign out</b> ends it.</li>
+        <li>To show your streak, send reminders and write your check-in summary, this site keeps your check-in dates, your reminder settings, and a private copy of your readings and check-in answers. That copy is encrypted (locked so only this site’s server can read it).</li>
+        <li>Your username and password aren’t sent to the AI model that writes the summary.</li>
+      </ul>
+    </section>
+
+    <section class="card g-sec" id="help">
+      <h2>If something goes wrong</h2>
+      <dl class="g-dl">
+        <dt><b>Readings</b> or <b>Add</b> is grayed out</dt>
+        <dd>Finish today’s check-in first. They open once it’s done.</dd>
+        <dt>“Please continue on CareConsole”</dt>
+        <dd>A step came up that this site can’t show yet. Nothing on it was answered. Finish that step on the regular CareConsole site.</dd>
+        <dt>“Couldn’t reach this site”</dt>
+        <dd>Check your internet connection and try again.</dd>
+        <dt>“Signed out”</dt>
+        <dd>CareConsole ended your session, for example after a long pause. Tap <b>Sign in again</b>, and you’ll pick up where CareConsole left off.</dd>
+        <dt>The app looks out of date</dt>
+        <dd>Close the app or tab completely and open it again to get the newest version.</dd>
+      </dl>
+    </section>
+
+    <section class="card g-sec g-new" id="new">
+      <h2>What’s new</h2>
+      <ul class="g-list">
+        <li><time datetime="2026-12-21">Dec 21, 2026</time>: This user guide. Find it on the sign-in page and in <b>Account</b>.</li>
+        <li><time datetime="2026-12-18">Dec 18, 2026</time>: <b>Your check-in summary</b> appears after you finish your check-in.</li>
+        <li><time datetime="2026-12-18">Dec 18, 2026</time>: Clearer steps for pairing your blood pressure monitor and taking a reading.</li>
+        <li><time datetime="2026-12-17">Dec 17, 2026</time>: Check-in streaks, badges and grace days.</li>
+        <li><time datetime="2026-12-17">Dec 17, 2026</time>: Install the app, get daily reminders, and send readings from an A&amp;D UA-651BLE blood pressure monitor.</li>
+        <li><time datetime="2026-12-17">Dec 17, 2026</time>: New design: one question at a time, your latest readings and trends, and a layout for phones and computers.</li>
+      </ul>
+    </section>
+
+    <p class="g-foot"><a class="btn primary" href="./">Back to the app</a></p>
+  </main>
+</body>
+</html>

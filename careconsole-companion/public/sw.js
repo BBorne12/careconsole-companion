@@ -4,8 +4,8 @@
 // Network first, so updates show up right away; the saved copy is only used offline. It never stores
 // or answers anything from the API (sign-in, screens, readings): those always go to the network, and
 // patient data is never written to the cache.
-const CACHE = 'careconsole-v1';
-const SHELL = ['./', 'index.html', 'styles.css', 'boot.js', 'app.js', 'chart.js', 'ble.js', 'config.js', 'logo.png', 'icons/icon-192.png',
+const CACHE = 'careconsole-v2';
+const SHELL = ['./', 'index.html', 'guide.html', 'styles.css', 'boot.js', 'app.js', 'chart.js', 'ble.js', 'config.js', 'logo.png', 'icons/icon-192.png',
   'fonts/poppins-latin-400-normal.woff2', 'fonts/poppins-latin-500-normal.woff2', 'fonts/poppins-latin-600-normal.woff2', 'fonts/poppins-latin-700-normal.woff2'];
 
 self.addEventListener('install', (e) => {

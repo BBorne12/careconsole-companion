@@ -86,7 +86,8 @@ const ICON = {
   close: 'M6 6l12 12M18 6 6 18',
   flame: ['M12 2.8c.6 3.3 3.4 4.8 4.8 7.4.8 1.4 1.2 2.8 1.2 4.3a6 6 0 0 1-12 0c0-2.5 1.3-4.5 2.9-5.8 0 1.9.7 3.1 1.9 3.7-.2-3.7.3-7 1.2-9.6z', 'M12 20.5a2.5 2.5 0 0 1-2.5-2.5c0-1.4 1-2.4 1.9-3.4.4 1 1.1 1.6 1.9 1.9.7.5 1.2 1 1.2 1.6a2.5 2.5 0 0 1-2.5 2.4z'],
   shield: 'M12 3.5l7 2.8v5.4c0 4.3-2.9 7.6-7 9.3-4.1-1.7-7-5-7-9.3V6.3z',
-  medal: ['M8.5 3.5h7L13.6 9h-3.2z', 'M12 9a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11z', 'M12 11.8l1 2.1 2.2.3-1.6 1.5.4 2.2-2-1.1-2 1.1.4-2.2-1.6-1.5 2.2-.3z'],
+  help: ['M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17z', 'M9.6 9.4a2.5 2.5 0 0 1 4.9.7c0 1.7-2.5 2.1-2.5 3.7', 'M12 16.9v.1'],
+  medal: ['M8.5 3.5h7L13.6 9h-3.2z','M12 9a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11z', 'M12 11.8l1 2.1 2.2.3-1.6 1.5.4 2.2-2-1.1-2 1.1.4-2.2-1.6-1.5 2.2-.3z'],
 };
 const kcls = (key) => `k-${ORDER.includes(key) ? key : 'other'}`;
 
@@ -263,6 +264,7 @@ function renderSignIn(problems = [], intro = null) {
         problemBox(problems),
         form,
         h('p', { class: 'fine' }, svg(ICON.lock), 'Your password is only used to sign you in to CareConsole and isn’t saved.'),
+        h('p', { class: 'auth-guide' }, h('a', { class: 'link', href: 'guide.html' }, 'New here? Read the user guide')),
         isInstalled() ? null : h('div', { class: 'auth-install' }, installButton('btn link', 'Install the app on this device')),
         emergency())),
   ], { focusEl: form.username });
@@ -751,9 +753,13 @@ function accountView() {
         h('p', {}, mock ? 'You’re using a practice CareConsole. Nothing here reaches a real care team.' : `You’re signed in to CareConsole at ${target?.host ?? 'CareConsole'}.`),
         h('button', { type: 'button', class: 'btn secondary', onclick: signOut }, 'Sign out')),
       h('div', { class: 'card' },
+        h('h2', {}, svg(ICON.help, 'h2-ic'), 'User guide'),
+        h('p', {}, 'Step-by-step help with the check-in, your readings, streaks, reminders and your blood pressure monitor.'),
+        h('a', { class: 'btn secondary', href: 'guide.html' }, 'Open the user guide')),
+      h('div', { class: 'card' },
         h('h2', {}, 'About this site'),
         h('p', {}, 'This is a new design for CareConsole’s daily check-in. Everything you enter is sent through CareConsole’s own pages, exactly as if you had entered it there.'),
-        h('p', {}, 'Nothing about you is stored here. Closing this tab or signing out ends the session.')),
+        h('p', {}, 'Your password isn’t saved. To keep your streak, reminders and check-in summaries, this site keeps your check-in dates, your reminder settings and an encrypted copy of your readings and answers. Closing this tab or signing out ends the session.')),
       h('div', { class: 'card' }, h('h2', {}, 'Need help now?'), emergency())));
 }
 

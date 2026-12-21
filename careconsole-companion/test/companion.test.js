@@ -511,6 +511,50 @@ await test('installable: manifest, service worker and icons are served', async (
   assert.match(html, /rel="apple-touch-icon"/);
 });
 
+// Button and page names the user guide quotes. Each must still be shown by the app: if one is renamed or
+// removed, update public/guide.html (and this list) in the same change.
+const GUIDE_LABELS = [
+  'Sign in', 'Test mode', 'Start check-in', 'Next', 'Save and continue', 'Check-in complete', 'Finish and sign out',
+  'Systolic', 'Diastolic', 'Pulse', 'Blood glucose', 'Taken at', 'Before a meal', 'After a meal', 'Add another reading', 'Remove',
+  'Please check:', 'Your check-in summary', 'Saved', 'Today’s check-in', 'All done for today', 'Latest readings', 'Recent activity',
+  'vs last reading', 'All readings', 'Save reading', 'Badges', 'Devices', 'Pair monitor', 'Find my monitor',
+  'Take reading with monitor', 'Connect to my monitor', 'Cancel and type it in', 'Pair my monitor again', 'Forget monitor',
+  'Technical details', 'Copy details', 'Install the app on this device', 'Install CareConsole', 'Daily reminder', 'Remind me at',
+  'Turn on reminders', 'Save time', 'Send a test', 'Turn off', 'Notifications are blocked', 'Please continue on CareConsole',
+  'Couldn’t reach this site', 'Signed out', 'Sign in again', 'User guide',
+];
+
+await test('user guide: served, cached offline, linked from the app, and quoting labels the app still shows', async () => {
+  const { readFileSync } = await import('node:fs');
+  const read = (p) => readFileSync(new URL(p, import.meta.url), 'utf8');
+  const res = await fetch(app.url + '/guide.html');
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type'), /text\/html/);
+  const guide = await res.text();
+  const text = guide.replace(/<!--[\s\S]*?-->/g, '').replace(/<[^>]+>/g, '').replace(/&amp;/g, '&');
+  // Every in-page link goes somewhere, and the guide leads back to the app.
+  const ids = new Set([...guide.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]));
+  for (const [, id] of guide.matchAll(/href="#([^"]+)"/g)) assert.ok(ids.has(id), `guide link #${id} has no target`);
+  assert.match(guide, /href="\.\/"/);
+  // "Last updated" is a real date, no older than the newest "What's new" entry.
+  const updated = guide.match(/Last updated <time datetime="(\d{4}-\d{2}-\d{2})"/)?.[1];
+  assert.ok(updated, 'guide needs a "Last updated" date');
+  const news = guide.slice(guide.indexOf('id="new"'));
+  const newest = [...news.matchAll(/<time datetime="(\d{4}-\d{2}-\d{2})"/g)].map((m) => m[1]).sort().at(-1);
+  assert.ok(newest && updated >= newest, `"Last updated" (${updated}) is older than the newest "What's new" entry (${newest})`);
+  // Reachable from the sign-in page, Account and the sidebar, and kept for offline use.
+  const appJs = read('../public/app.js');
+  assert.ok((appJs.match(/href: 'guide\.html'/g) ?? []).length >= 2, 'app.js should link to the guide from sign-in and Account');
+  assert.match(read('../public/index.html'), /href="guide\.html"/);
+  assert.match(read('../public/sw.js'), /'guide\.html'/);
+  // The names it quotes are the app's own.
+  const shown = appJs + read('../src/fields.js') + read('../public/index.html');
+  for (const label of GUIDE_LABELS) {
+    assert.ok(text.includes(label), `guide doesn't mention "${label}" (remove it from GUIDE_LABELS if it no longer applies)`);
+    assert.ok(shown.includes(label), `the app no longer shows "${label}": update the user guide`);
+  }
+});
+
 await test('Bluetooth: blood pressure readings decode (SFLOAT, kPa, timestamp, pulse, status flags)', async () => {
   const { sfloat, parseMeasurement } = await import('../public/ble.js');
   assert.equal(sfloat(0x0072), 114);
