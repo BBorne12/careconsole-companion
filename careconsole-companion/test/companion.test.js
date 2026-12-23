@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import { startMock, submissions } from 'careconsole-runner/test/mock-server.js';
 import { startCompanion } from '../src/server.js';
-import { computeStreak, reminderText } from '../src/streak.js';
+import { computeStreak, reminderText, STREAK_VERSION } from '../src/streak.js';
 import { memoryStreakStore } from '../src/api.js';
 import { unseal } from '../src/vault.js';
 import { emptyRecord, mergeReadings, addCheckin, readingsFromCareConsole } from '../src/record.js';
@@ -630,19 +630,20 @@ await test('streak rules: days in a row, one grace day in 7, today stays open, r
   assert.deepEqual([s.count, s.graceYesterday, s.ifToday], [3, true, 4]);
   assert.equal(v([ago(3), ago(4)]).count, 0, 'missed two days: gone');
 
-  // The saved record carries a streak longer than CareConsole shows, grace days included.
-  const saved = { start: ago(60), last: ago(1), graces: [ago(20)], best: 60 };
-  const r = computeStreak(saved, [ago(0), ago(1), ago(2)], T);
+  // The saved record carries a long streak, grace days included.
+  const saved = { start: ago(60), last: ago(1), graces: [ago(20)], best: 60, v: STREAK_VERSION };
+  const r = computeStreak(saved, [ago(0)], T);
   assert.deepEqual([r.view.count, r.view.best, r.view.newBadge], [60, 60, null]);
-  assert.deepEqual(r.record, { start: ago(60), last: ago(0), graces: [ago(20)], best: 60 });
+  assert.deepEqual(r.record, { start: ago(60), last: ago(0), graces: [ago(20)], best: 60, v: STREAK_VERSION });
   assert.equal(r.changed, true);
   assert.equal(computeStreak(r.record, [], T).view.count, 60, 'the record alone is enough');
+  assert.equal(computeStreak(r.record, [T], T).changed, false, 'nothing new to save');
 
   // A new badge when the best streak crosses a milestone; a broken streak keeps the best.
-  assert.equal(computeStreak({ start: ago(6), last: ago(1), graces: [], best: 6 }, [T], T).view.newBadge, 7);
-  const broke = computeStreak({ start: ago(40), last: ago(5), graces: [], best: 36 }, [T], T);
+  assert.equal(computeStreak({ start: ago(6), last: ago(1), graces: [], best: 6, v: STREAK_VERSION }, [T], T).view.newBadge, 7);
+  const broke = computeStreak({ start: ago(40), last: ago(5), graces: [], best: 36, v: STREAK_VERSION }, [T], T);
   assert.deepEqual([broke.view.count, broke.view.best, broke.view.badges], [1, 36, [3, 7, 14, 30]]);
-  assert.deepEqual(broke.record, { start: T, last: T, graces: [], best: 36 });
+  assert.deepEqual(broke.record, { start: T, last: T, graces: [], best: 36, v: STREAK_VERSION });
   assert.equal(computeStreak({ start: 'nope', best: -3 }, [], T).view.count, 0, 'a bad record is ignored');
 
   // Reminder wording.
@@ -651,15 +652,19 @@ await test('streak rules: days in a row, one grace day in 7, today stays open, r
   assert.match(reminderText(v([ago(2), ago(3), ago(4)])), /missed yesterday, but your 3-day streak is safe/);
 });
 
-await test('streak through the API: start, finish, summary (28 days when there is no record), record extends it', async () => {
+await test('streak through the API: only finished check-ins count, not days with readings; old records rebuilt', async () => {
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const todayLocal = (zone) => new Intl.DateTimeFormat('en-CA', { timeZone: zone }).format(new Date());
   const rows = new Map(); // patient key -> record, so the test can look inside
   const inner = memoryStreakStore();
   const streakStore = {
     get: (p) => inner.get(p),
     put: async (p, r) => { rows.set(p, structuredClone(r)); await inner.put(p, r); },
   };
-  const api = await startCompanion({ baseUrl, target: { kind: 'mock', host: 'mock' }, port: 0, streakStore });
+  const recordRows = new Map();
+  const recordStore = { get: async (p) => recordRows.get(p) ?? null, put: async (p, s) => void recordRows.set(p, s) };
+  const recordKey = 'test-record-key-0123456789-abcdefghijklmnop';
+  const api = await startCompanion({ baseUrl, target: { kind: 'mock', host: 'mock' }, port: 0, streakStore, recordStore, recordKey });
   try {
     const c = new Client(api.url);
     assert.equal((await c.req('GET', '/api/streak')).status, 401);
@@ -672,26 +677,44 @@ await test('streak through the API: start, finish, summary (28 days when there i
     assert.equal(last.screen.kind, 'finished');
     assert.deepEqual([last.streak.count, last.streak.doneToday, last.streak.next], [1, true, 3]);
 
-    // The demo patient with four weeks of readings and no record yet: all 28 days count.
+    const [newPatient] = [...rows].find(([, x]) => x.best === 1);
+
+    // The demo patient with readings on each of the last 28 days, done today: readings sent on earlier days
+    // aren't check-ins, so only today counts.
     const h1 = new Client(api.url);
     await h1.req('POST', '/api/signin', { username: 'history', password: 'x', tz });
     r = await h1.act({ action: 'summary' });
     assert.equal(r.status, 200);
     assert.equal(r.screen.kind, 'done-today', 'came straight back');
     assert.equal(r.summary.days, 7, 'the home tiles still show 7 days');
-    assert.deepEqual([r.streak.count, r.streak.badges, r.streak.next], [28, [3, 7, 14], 30]);
+    assert.ok(r.summary.groups.some((g) => g.readings.some((x) => x.when.slice(0, 10) < todayLocal(tz))), 'it has earlier readings');
+    assert.deepEqual([r.streak.count, r.streak.badges, r.streak.next], [1, [], 3]);
 
-    // Its record holds the streak: dates only. Pretend it started a month earlier: the next summary reads
-    // just the usual 7 days (the record reaches into this week) and the streak carries past 28 days.
-    const [patient, rec] = [...rows].find(([, x]) => x.best === 28);
-    assert.deepEqual(Object.keys(rec).sort(), ['best', 'graces', 'last', 'start']);
+    // Its record holds the streak: dates only. A record that started 59 days ago carries it to 60.
+    const [patient, rec] = [...rows].find(([p]) => p !== newPatient);
+    assert.deepEqual(Object.keys(rec).sort(), ['best', 'graces', 'last', 'start', 'v']);
     const shift = (date, n) => new Date(Date.UTC(+date.slice(0, 4), +date.slice(5, 7) - 1, +date.slice(8, 10) - n)).toISOString().slice(0, 10);
-    await inner.put(patient, { ...rec, start: shift(rec.start, 32) });
+    await inner.put(patient, { ...rec, start: shift(rec.start, 59) });
     const h2 = new Client(api.url);
     await h2.req('POST', '/api/signin', { username: 'history', password: 'x', tz });
     r = await h2.act({ action: 'summary' });
     assert.deepEqual([r.streak.count, r.streak.best, r.streak.badges.at(-1)], [60, 60, 60]);
     assert.equal(r.streak.newBadge, 60);
+
+    // A record saved under the old rule (days with readings counted, no version) is rebuilt from the
+    // check-ins in the patient record: none for this patient, so just today.
+    await inner.put(patient, { start: shift(rec.start, 27), last: rec.last, graces: [], best: 28 });
+    const h3 = new Client(api.url);
+    await h3.req('POST', '/api/signin', { username: 'history', password: 'x', tz });
+    r = await h3.req('GET', '/api/streak');
+    assert.deepEqual([r.streak.count, r.streak.best], [1, 1]);
+    assert.equal(rows.get(patient).v, STREAK_VERSION, 'saved again under the new rule');
+    // The patient who finished a check-in here today: rebuilt from that check-in.
+    await inner.put(newPatient, { start: shift(todayLocal(tz), 9), last: todayLocal(tz), graces: [], best: 10 });
+    const n2 = new Client(api.url);
+    await n2.req('POST', '/api/signin', { username: 'streak-new', password: 'x', tz });
+    r = await n2.req('GET', '/api/streak');
+    assert.deepEqual([r.streak.count, r.streak.doneToday], [1, true]);
   } finally {
     await api.close();
   }

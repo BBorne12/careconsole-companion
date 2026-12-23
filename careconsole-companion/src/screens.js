@@ -148,8 +148,9 @@ export async function act(cc, screen, p, body) {
         await cc.submit({}, 'btnReviewMyVitals');
         const page = cc.read();
         const groups = page.onReadingsPage && page.readingsJson ? readingsFromJson(page.readingsJson) : null;
-        // For the streak, when there's no saved record to carry it: the days with readings in the last 28
-        // days (the longest range CareConsole offers). Still read-only.
+        // For the patient record, once a day: the last 28 days of readings (the longest range CareConsole
+        // offers). Still read-only. (`readingDays` only says the 28 days were read; readings don't count
+        // towards the streak.)
         let readingDays = null;
         const raw = groups ? [page.readingsJson] : []; // for the patient record (src/record.js)
         if (body.month && groups && page.dayOptions?.includes(28) && page.days !== 28) {

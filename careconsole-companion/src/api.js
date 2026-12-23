@@ -51,7 +51,7 @@ import { CareConsole, CareConsoleError, SignInError } from 'careconsole-runner/s
 import { readScreen, act, pageErrors, StepProblem } from './screens.js';
 import { newToken, isToken, idFor, seal, unseal } from './vault.js';
 import { newVapidKeys, sendPush, patientKey, localParts, validTimeZone, reminderDue, REMINDER } from './push.js';
-import { computeStreak, reminderText } from './streak.js';
+import { computeStreak, reminderText, STREAK_VERSION } from './streak.js';
 import { cleanReadings } from './fields.js';
 import { emptyRecord, validRecord, readingsFromCareConsole, readingsFromEntry, mergeReadings, addCheckin, stepFor } from './record.js';
 import { writeRecap, todaysReadings, RECAP_MODEL } from './recap.js';
@@ -132,29 +132,39 @@ export function createApi({
   const push = (sub, msg) => pushKeys().then((keys) => sendPush(sub, msg, { keys, subject: pushSubject, fetch: pushFetch }));
   let lastRun = 0; // when reminders last ran (see /push/run)
 
-  // Check-in streaks. `days` are the check-in days known right now; the saved record adds older ones.
+  // Check-in streaks: only days with a finished check-in count (see src/streak.js), never days that merely
+  // have readings. `days` are the ones known right now (today, once it's done); the saved record adds older ones.
   const todayIn = (tz) => localParts(now(), validTimeZone(tz) ? tz : 'UTC').date;
   async function streakFor(patient, tz, days) {
     let saved = null;
     let canSave = !!(streakStore && patient);
+    let rebuilt = false;
     if (canSave) {
       try {
         saved = await streakStore.get(patient);
+        // Saved under the old rule (days with readings counted): start again from the check-ins in the
+        // patient record, the only days known to have a finished check-in.
+        if (saved && saved.v !== STREAK_VERSION) {
+          const record = recordsOn ? await loadRecord(patient) : null;
+          saved = computeStreak(null, (record?.checkins ?? []).map((c) => c.date), todayIn(tz)).record;
+          rebuilt = true;
+          log('streak rebuilt from check-ins');
+        }
       } catch {
         log('streak store error (get)');
+        saved = null;
         canSave = false; // never overwrite a record we couldn't read
       }
     }
     const { record, view, changed } = computeStreak(saved, days, todayIn(tz));
-    if (canSave && changed) await streakStore.put(patient, record).catch(() => log('streak store error (put)'));
+    if (canSave && (changed || rebuilt)) await streakStore.put(patient, record).catch(() => log('streak store error (put)'));
     return view;
   }
-  const readingDays = (summary) => (summary?.groups ?? []).flatMap((g) => g.readings.map((r) => r.when.slice(0, 10)));
   // The reminder mentions the streak when there's one worth keeping.
   async function reminderFor(row) {
     if (!streakStore || !row.patient) return REMINDER;
     const saved = await streakStore.get(row.patient).catch(() => null);
-    if (!saved) return REMINDER;
+    if (!saved || saved.v !== STREAK_VERSION) return REMINDER; // old rule: wait until it's rebuilt at sign-in
     const text = reminderText(computeStreak(saved, [], localParts(now(), row.tz).date).view);
     return text ? { ...REMINDER, body: text } : REMINDER;
   }
@@ -343,18 +353,13 @@ export function createApi({
             return json(409, { problems: ['CareConsole moved on from that step. Here is where it is now.'], screen: before.screen });
           }
 
-          // The home summary also reads 28 days of readings for the streak, but only when no saved record
-          // already reaches into the last week (it costs CareConsole one more page). With patient records on,
-          // it reads 28 days once a day so the record picks up everything CareConsole shows.
+          // With patient records on, the home summary also reads 28 days of readings once a day (one more
+          // CareConsole page) so the record picks up everything CareConsole shows. (Not for the streak:
+          // readings don't count towards it.)
           let month = false;
-          if (before.screen.kind === 'done-today' && body.action === 'summary') {
-            const rec = streakStore && saved.patient ? await streakStore.get(saved.patient).catch(() => null) : null;
-            const weekAgo = localParts(new Date(now().getTime() - 6 * 86400000), validTimeZone(saved.tz) ? saved.tz : 'UTC').date;
-            month = !(rec?.last && rec.last >= weekAgo);
-            if (!month && recordsOn && saved.patient) {
-              const record = await loadRecord(saved.patient).catch(() => null);
-              month = !!record && record.synced28 !== todayIn(saved.tz);
-            }
+          if (before.screen.kind === 'done-today' && body.action === 'summary' && recordsOn && saved.patient) {
+            const record = await loadRecord(saved.patient).catch(() => null);
+            month = !!record && record.synced28 !== todayIn(saved.tz);
           }
 
           let result;
@@ -430,7 +435,7 @@ export function createApi({
           const summary = kind === 'done-today' && result?.summary ? result.summary : undefined;
           if (summary) {
             log(`summary read (→ ${after.screen.kind})`);
-            streak = await streakFor(saved.patient, saved.tz, [...readingDays(summary), ...(result.readingDays ?? []), todayIn(saved.tz)]);
+            streak = await streakFor(saved.patient, saved.tz, [todayIn(saved.tz)]); // readings don't add days
             return json(200, { screen: after.screen, summary, streak });
           }
           if (errs.length) {

@@ -1,16 +1,21 @@
 // Check-in streaks: how many days in a row a patient has checked in.
 //
-// A day counts when the patient finished a check-in or sent a reading (CareConsole only allows extra
-// readings once the day's check-in is done). One missed day in any 7 is forgiven (a "grace day"): it keeps
-// the streak going but doesn't add to it. Today never breaks a streak: until midnight it's still open.
+// A day counts only when the patient finished that day's check-in (session). Readings don't count on their
+// own: a monitor can send stored readings for earlier days, which makes the patient a responder on those
+// days for the clinician, but they didn't check in then. One missed day in any 7 is forgiven (a "grace
+// day"): it keeps the streak going but doesn't add to it. Today never breaks a streak: until midnight it's
+// still open.
 //
-// CareConsole shows at most 28 days of readings, so the current streak is also kept as a small record:
-//   { start, last, graces, best }   start/last: first and last day of the streak ("YYYY-MM-DD"),
-//                                   graces: forgiven days inside it, best: longest streak so far.
+// The streak is kept as a small record, updated whenever a finished check-in is seen:
+//   { start, last, graces, best, v }   start/last: first and last day of the streak ("YYYY-MM-DD"),
+//                                      graces: forgiven days inside it, best: longest streak so far,
+//                                      v: STREAK_VERSION (records without it counted days with readings).
 // Every day from start to last that isn't a grace day was a check-in, so the record is all that's needed
 // to count streaks of any length. It holds dates only: no readings, answers or times.
 
 export const MILESTONES = [3, 7, 14, 30, 60, 100, 180, 365];
+export const STREAK_VERSION = 2; // 2: finished check-ins only
+const EMPTY = { start: null, last: null, graces: [], best: 0 };
 const GRACE_GAP = 7; // at most one grace day in any 7 days
 
 const DAY = 86400000;
@@ -30,7 +35,7 @@ export function cleanRecord(rec) {
 /**
  * Work out the streak from the saved record plus the check-in days known right now.
  * @param {object|null} saved   the record (see above), or null
- * @param {string[]} days       check-in days known now ("YYYY-MM-DD"): days with readings, and today if done
+ * @param {string[]} days       days with a finished check-in known now ("YYYY-MM-DD"), usually just today
  * @param {string} today        today in the patient's time zone
  * @returns {{ record: object, view: object, changed: boolean }}
  */
@@ -68,9 +73,10 @@ export function computeStreak(saved, days, today) {
   const prevBest = rec?.best ?? 0;
   const best = Math.max(prevBest, count);
   const record = count
-    ? { start: str(first), last: str(last), graces: graces.filter((g) => g > first && g < last).sort((a, b) => a - b).map(str), best }
-    : { start: null, last: null, graces: [], best };
-  const changed = JSON.stringify(record) !== JSON.stringify(rec ?? { start: null, last: null, graces: [], best: 0 });
+    ? { start: str(first), last: str(last), graces: graces.filter((g) => g > first && g < last).sort((a, b) => a - b).map(str), best, v: STREAK_VERSION }
+    : { ...EMPTY, best, v: STREAK_VERSION };
+  const prior = rec ? { ...rec, v: saved.v } : { ...EMPTY, v: STREAK_VERSION };
+  const changed = JSON.stringify(record) !== JSON.stringify(prior);
 
   const graceSet = new Set(graces);
   const week = [];

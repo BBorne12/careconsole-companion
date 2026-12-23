@@ -16,6 +16,7 @@
 import Anthropic from "npm:@anthropic-ai/sdk";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { createApi } from "./lib/companion/api.js";
+import { STREAK_VERSION } from "./lib/companion/streak.js";
 
 const TABLE = "careconsole_sessions";
 
@@ -121,11 +122,16 @@ const pushStore = {
 };
 
 // Check-in streaks: one small record per patient (keyed hash; dates only), in careconsole_streaks.
+// Rows last written before STREAK_RULES_FROM counted days that only had readings; they come back without
+// the current version so the API rebuilds them from finished check-ins (see src/streak.js). No new column.
+const STREAK_RULES_FROM = "2026-12-23T18:39:00Z"; // just after this rule was deployed
 const streakStore = {
   async get(patient: string) {
-    const { data, error } = await db.from("careconsole_streaks").select("start_on,last_on,graces,best").eq("patient", patient).maybeSingle();
+    const { data, error } = await db.from("careconsole_streaks").select("start_on,last_on,graces,best,updated_at").eq("patient", patient).maybeSingle();
     fail("streak get", error);
-    return data ? { start: data.start_on, last: data.last_on, graces: data.graces ?? [], best: data.best ?? 0 } : null;
+    if (!data) return null;
+    const v = data.updated_at && new Date(data.updated_at) >= new Date(STREAK_RULES_FROM) ? STREAK_VERSION : 1;
+    return { start: data.start_on, last: data.last_on, graces: data.graces ?? [], best: data.best ?? 0, v };
   },
   async put(patient: string, r: { start: string | null; last: string | null; graces: string[]; best: number }) {
     const { error } = await db.from("careconsole_streaks").upsert(

@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { startMock } from 'careconsole-runner/test/mock-server.js';
 import { startCompanion } from '../src/server.js';
 import { memoryStreakStore } from '../src/api.js';
+import { STREAK_VERSION } from '../src/streak.js';
 
 const out = fileURLToPath(new URL('../public/guide/', import.meta.url));
 mkdirSync(out, { recursive: true });
@@ -20,7 +21,7 @@ const dayAgo = (n) => {
   const d = new Date(Date.now() - n * 86400000);
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 };
-const seed = { start: dayAgo(12), last: dayAgo(1), graces: [dayAgo(6)], best: 11 };
+const seed = { start: dayAgo(12), last: dayAgo(1), graces: [dayAgo(6)], best: 11, v: STREAK_VERSION };
 const saved = memoryStreakStore();
 const streakStore = { get: async (p) => (await saved.get(p)) ?? seed, put: (p, r) => saved.put(p, r) };
 
