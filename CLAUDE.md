@@ -20,5 +20,6 @@ sends to the page, such as the check-in summary, streaks and reminders.
 
 ## Checks before committing
 
-- Run `npm test` in `careconsole-companion` (Node isn't on the Bash PATH; use PowerShell).
+- Run `npm test` in `careconsole-companion`. On Linux, use installed Chrome: `CC_CHANNEL=chrome npm test` (the same for
+  `npm run guide:shots`). On Windows it uses Edge; run it from PowerShell, since Node isn't on the Bash PATH there.
 - Never commit `design/` or the sales sheet PDF in the repo root.
